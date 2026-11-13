@@ -224,32 +224,26 @@ fn _bits_to_bytes(bits: &[u8]) -> Vec<u8> {
     out
 }
 
-/* ---------------- Public API: hide / reveal ---------------- */
+/* ---------------- Shared in-memory embed pipeline ---------------- */
 
-pub fn hide_file(
-    cover_path: &Path,
-    out_path: &Path,
+/// Compress (optional), encrypt, build the header, verify capacity, and LSB-embed
+/// the resulting stream into the provided RGBA8 buffer.
+///
+/// This performs no filesystem access; it is the shared core used by `hide_file`
+/// (and, later, by in-memory / FFI entry points).
+fn embed_payload_into_rgba8(
+    rgba: &mut ImageBuffer<Rgba<u8>, Vec<u8>>,
+    plaintext: &[u8],
     passphrase: &[u8],
-    payload_file: &Path,
     compress_level: i32, // 0 = off, else 0..=21 zstd
 ) -> Result<()> {
-  
-   // load cover as RGBA8 buffer
-    let mut rgba = image::open(cover_path)
-        .with_context(|| format!("Failed to open cover: {}", cover_path.display()))?
-        .to_rgba8();
-
-    // read payload
-    let plaintext = fs::read(payload_file)
-        .with_context(|| format!("Failed to read payload: {}", payload_file.display()))?;
-
     // compress
     let (flags, payload_after_comp) = if compress_level > 0 {
-        let comp = encode_all(&*plaintext, compress_level as i32)
+        let comp = encode_all(plaintext, compress_level as i32)
             .context("zstd compress failed")?;
         (Flags::COMPRESSED, comp)
     } else {
-        (Flags::from_bits_truncate(0), plaintext)
+        (Flags::from_bits_truncate(0), plaintext.to_vec())
     };
 
     // encrypt
@@ -272,11 +266,11 @@ pub fn hide_file(
 
     let header_bytes = header.to_bytes();
 
-dprintln!("HIDE payload len: {}", payload_after_comp.len());
-dprintln!("HIDE header_bytes.len = {}", header_bytes.len());
-dprintln!("HIDE nonce: {:02x?}", enc.nonce);
-dprintln!("HIDE  salt: {:02x?}", enc.salt);
-dprintln!("HIDE  ct+tag len: {}", enc.ciphertext_and_tag.len());
+    dprintln!("HIDE payload len: {}", payload_after_comp.len());
+    dprintln!("HIDE header_bytes.len = {}", header_bytes.len());
+    dprintln!("HIDE nonce: {:02x?}", enc.nonce);
+    dprintln!("HIDE  salt: {:02x?}", enc.salt);
+    dprintln!("HIDE  ct+tag len: {}", enc.ciphertext_and_tag.len());
 
     // compute capacity
     // capacity check still based on width*height*2 bits:
@@ -297,7 +291,31 @@ dprintln!("HIDE  ct+tag len: {}", enc.ciphertext_and_tag.len());
 
     // embed into buffer
     let bitstream = bytes_to_bits(&to_embed);
-    embed_bits_into_rgba8(&mut rgba, &bitstream)?;
+    embed_bits_into_rgba8(rgba, &bitstream)?;
+
+    Ok(())
+}
+
+/* ---------------- Public API: hide / reveal ---------------- */
+
+pub fn hide_file(
+    cover_path: &Path,
+    out_path: &Path,
+    passphrase: &[u8],
+    payload_file: &Path,
+    compress_level: i32, // 0 = off, else 0..=21 zstd
+) -> Result<()> {
+    // load cover as RGBA8 buffer
+    let mut rgba = image::open(cover_path)
+        .with_context(|| format!("Failed to open cover: {}", cover_path.display()))?
+        .to_rgba8();
+
+    // read payload
+    let plaintext = fs::read(payload_file)
+        .with_context(|| format!("Failed to read payload: {}", payload_file.display()))?;
+
+    // compress + encrypt + header + capacity check + embed (in-memory)
+    embed_payload_into_rgba8(&mut rgba, &plaintext, passphrase, compress_level)?;
 
     // save from RGBA8 buffer
     image::DynamicImage::ImageRgba8(rgba).save(out_path)
