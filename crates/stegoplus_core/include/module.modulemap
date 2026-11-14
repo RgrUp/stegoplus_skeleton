@@ -1,0 +1,6 @@
+// Clang module so Swift can `import StegoPlusCore` when this directory is
+// packaged as the headers of StegoPlusCore.xcframework.
+module StegoPlusCore {
+    header "stegoplus.h"
+    export *
+}

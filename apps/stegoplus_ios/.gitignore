@@ -1,0 +1,7 @@
+# Rust-built xcframework (regenerate with scripts/build-rust-ios.sh)
+/build/
+
+# Xcode per-user and build state
+xcuserdata/
+DerivedData/
+*.xcuserstate
