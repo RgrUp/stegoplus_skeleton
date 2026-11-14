@@ -1,0 +1,70 @@
+# XcodeGen spec for the StegoPlus iOS app.
+# Generate the project (macOS):  cd apps/stegoplus_ios && xcodegen generate
+# StegoPlus.xcodeproj and Generated/ are build outputs and are git-ignored.
+#
+# The Rust core is linked directly as a static library built by
+# scripts/build-rust-ios.sh. Swift imports it as `StegoPlusCore` via the
+# module map in crates/stegoplus_core/include.
+
+name: StegoPlus
+
+options:
+  bundleIdPrefix: com.stegoplus
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  StegoPlus:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+
+    sources:
+      - path: Sources
+
+    dependencies:
+      # The Rust `getrandom` crate uses SecRandomCopyBytes on Apple platforms.
+      - sdk: Security.framework
+
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: StegoPlus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # App folder under Files → On My iPhone → StegoPlus.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+
+    settings:
+      base:
+        PRODUCT_NAME: StegoPlus
+        # Placeholder. Change to an identifier you own before signing.
+        PRODUCT_BUNDLE_IDENTIFIER: com.stegoplus.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+
+        # Swift 5 mode; work must not default to the main actor (Xcode 26+).
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        SWIFT_STRICT_CONCURRENCY: minimal
+
+        # C header + module map for `import StegoPlusCore`.
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../../crates/stegoplus_core/include
+
+        # Rust static library, chosen per SDK.
+        "OTHER_LDFLAGS[sdk=iphoneos*]": $(inherited) $(SRCROOT)/../../target/aarch64-apple-ios/release/libstegoplus_core.a
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(SRCROOT)/../../target/aarch64-apple-ios-sim/release/libstegoplus_core.a
+
+    # Generate a shared scheme so `xcodebuild -scheme StegoPlus` works in CI.
+    scheme: {}

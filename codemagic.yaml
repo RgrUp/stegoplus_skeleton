@@ -1,0 +1,107 @@
+# Codemagic CI for StegoPlus.
+#
+# One workflow: an UNSIGNED iOS device build of apps/stegoplus_ios.
+# It compiles the Rust core for aarch64-apple-ios, generates the Xcode
+# project with XcodeGen, and builds the SwiftUI app with code signing off.
+# The resulting .app cannot be installed on a device; it proves the
+# Swift/Rust integration compiles and links.
+#
+# Manual only: there is deliberately no `triggering` section, so pushes,
+# pull requests and tags start nothing. Start it from the Codemagic UI.
+# (Scheduled builds are configured separately in the UI; leave them off.)
+
+workflows:
+  ios-unsigned-build:
+    name: StegoPlus iOS unsigned build
+    # The only macOS instance on the free plan (500 M2 minutes / month).
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      xcode: "26.6"
+      vars:
+        IOS_DIR: apps/stegoplus_ios
+        RUST_TARGET: aarch64-apple-ios
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    scripts:
+      - name: Prepare log directory and show toolchain
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/$IOS_DIR/build/logs"
+          {
+            echo "commit: ${CM_COMMIT:-unknown}  branch: ${CM_BRANCH:-unknown}"
+            sw_vers
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            uname -m
+          } 2>&1 | tee "$CM_BUILD_DIR/$IOS_DIR/build/logs/00-environment.log"
+
+      - name: Install Rust toolchain
+        script: |
+          set -euo pipefail
+          if ! command -v "$HOME/.cargo/bin/rustup" >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add "$RUST_TARGET"
+          { rustc --version; cargo --version; rustup target list --installed; } \
+            2>&1 | tee "$CM_BUILD_DIR/$IOS_DIR/build/logs/01-rust-toolchain.log"
+
+      - name: Build Rust core for iOS (aarch64-apple-ios)
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd "$CM_BUILD_DIR"
+          "$IOS_DIR/scripts/build-rust-ios.sh" --device-only 2>&1 \
+            | tee "$IOS_DIR/build/logs/02-rust-build.log"
+
+      - name: Install XcodeGen and generate Xcode project
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/$IOS_DIR"
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          {
+            echo "xcodegen $(xcodegen --version)"
+            xcodegen generate --spec project.yml
+            xcodebuild -list -project StegoPlus.xcodeproj
+          } 2>&1 | tee build/logs/03-xcodegen.log
+
+      - name: Build unsigned iOS app
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/$IOS_DIR"
+          xcodebuild \
+            -project StegoPlus.xcodeproj \
+            -scheme StegoPlus \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/logs/04-xcodebuild.log
+
+      - name: Inspect app bundle
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/$IOS_DIR"
+          APP="build/DerivedData/Build/Products/Release-iphoneos/StegoPlus.app"
+          {
+            test -d "$APP" || { echo "error: $APP not found"; exit 1; }
+            ls -la "$APP"
+            file "$APP/StegoPlus"
+            lipo -info "$APP/StegoPlus"
+            otool -L "$APP/StegoPlus"
+            plutil -p "$APP/Info.plist"
+            echo "Rust FFI symbols referenced/linked:"
+            nm -m "$APP/StegoPlus" | grep -E "_stgplus_" || echo "(none visible; binary may be stripped)"
+          } 2>&1 | tee build/logs/05-app-inspect.log
+
+    artifacts:
+      - apps/stegoplus_ios/build/DerivedData/Build/Products/Release-iphoneos/*.app
+      - apps/stegoplus_ios/build/logs/*.log
