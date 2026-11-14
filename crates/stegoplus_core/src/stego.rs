@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use image::{ImageBuffer, Rgba, DynamicImage, GenericImageView, GenericImage};
 use image::Pixel;
+use std::io::Cursor;
 use std::path::Path;
 use crate::header::{Header, MAGIC, Flags, Cipher};
 use crate::crypto; // your encrypt/decrypt functions
@@ -296,6 +297,83 @@ fn embed_payload_into_rgba8(
     Ok(())
 }
 
+/* ---------------- Shared in-memory extract pipeline ---------------- */
+
+/// Extract the embedded stream from an RGBA8 buffer, decrypt it, and decompress
+/// if the compression flag is set. Performs no filesystem access.
+///
+/// This is the shared core used by `reveal_file` and `extract_and_decrypt_png`.
+fn extract_payload_from_rgba8(
+    rgba: &ImageBuffer<Rgba<u8>, Vec<u8>>,
+    passphrase: &[u8],
+) -> Result<Vec<u8>> {
+    const HEADER_BYTES: usize = 14;
+    const NONCE_BYTES: usize  = 12;
+    const SALT_BYTES: usize   = 16;
+
+    // 1) header
+    let header_raw = extract_bytes_from_rgba8(rgba, 0, HEADER_BYTES);
+    if header_raw.len() < HEADER_BYTES {
+        anyhow::bail!("stego image too small to contain header");
+    }
+    let header = Header::from_bytes(&header_raw[..HEADER_BYTES]).context("invalid header")?;
+    if header.magic != MAGIC { anyhow::bail!("bad magic in header"); }
+
+    let ct_len = header.len as usize;
+
+    // Sanity check: declared ciphertext length must fit in the image.
+    // Prevents huge allocations / panics from a corrupt header.
+    let (w, h) = rgba.dimensions();
+    let capacity_bytes = ((w as u64) * (h as u64) * 2) / 8;
+    let overhead = (HEADER_BYTES + NONCE_BYTES + SALT_BYTES) as u64;
+    let max_ct_len = capacity_bytes.saturating_sub(overhead);
+    if (ct_len as u64) > max_ct_len {
+        anyhow::bail!(
+            "declared ciphertext length {} exceeds image capacity {}",
+            ct_len,
+            max_ct_len
+        );
+    }
+
+    // 2) nonce, salt, ct using absolute byte offsets
+    let nonce_raw = extract_bytes_from_rgba8(rgba, HEADER_BYTES, NONCE_BYTES);
+    if nonce_raw.len() < NONCE_BYTES {
+        anyhow::bail!("stego image too small to contain nonce");
+    }
+    let nonce = <[u8; NONCE_BYTES]>::try_from(&nonce_raw[..NONCE_BYTES])
+        .map_err(|_| anyhow::anyhow!("invalid nonce length"))?;
+
+    let salt_raw = extract_bytes_from_rgba8(rgba, HEADER_BYTES + NONCE_BYTES, SALT_BYTES);
+    if salt_raw.len() < SALT_BYTES {
+        anyhow::bail!("stego image too small to contain salt");
+    }
+    let salt = <[u8; SALT_BYTES]>::try_from(&salt_raw[..SALT_BYTES])
+        .map_err(|_| anyhow::anyhow!("invalid salt length"))?;
+
+    let ct = extract_bytes_from_rgba8(rgba, HEADER_BYTES + NONCE_BYTES + SALT_BYTES, ct_len);
+    if ct.len() < ct_len {
+        anyhow::bail!("stego image too small to contain ciphertext");
+    }
+
+    // (optional) debug to confirm match
+    dprintln!("REVEAL nonce: {:02x?}", nonce);
+    dprintln!("REVEAL  salt: {:02x?}", salt);
+    dprintln!("REVEAL  ct+tag len: {}", ct.len());
+
+    // 3) Decrypt
+    let encrypted = crate::crypto::Encrypted { nonce, salt, ciphertext_and_tag: ct };
+    let mut pt = crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
+        .context("decrypt failed (bad passphrase or corrupted data)")?;
+
+    // 4) Decompress if the compression flag is set
+    const FLAG_COMPRESSED: u8 = 0b0000_0010;
+    if (header.flags & FLAG_COMPRESSED) != 0 {
+        pt = zstd::stream::decode_all(&*pt).context("zstd decompress failed")?;
+    }
+
+    Ok(pt)
+}
+
 /* ---------------- Public API: hide / reveal ---------------- */
 
 pub fn hide_file(
@@ -333,46 +411,290 @@ pub fn reveal_file(
     .with_context(|| format!("Failed to open image: {}", stego_path.display()))?
     .to_rgba8();
 
-    // We must first extract the fixed-size header
-    
-    const HEADER_BYTES: usize = 14;
-    const NONCE_BYTES: usize  = 12;
-    const SALT_BYTES: usize   = 16;
-
-    // 1) header
-    let header_raw  = extract_bytes_from_rgba8(&rgba, 0, HEADER_BYTES);
-    let header      = Header::from_bytes(&header_raw[..HEADER_BYTES]).context("invalid header")?;
-    if header.magic != MAGIC { anyhow::bail!("bad magic in header"); }
-
-    let ct_len = header.len as usize;
-
-    // 2) nonce, salt, ct using absolute byte offsets
-    let nonce = <[u8;NONCE_BYTES]>::try_from(&extract_bytes_from_rgba8(&rgba, HEADER_BYTES, NONCE_BYTES)[..]).unwrap();
-    let salt  = <[u8;SALT_BYTES ]>::try_from(&extract_bytes_from_rgba8(&rgba, HEADER_BYTES + NONCE_BYTES, SALT_BYTES)[..]).unwrap();
-    let ct    =  extract_bytes_from_rgba8(&rgba, HEADER_BYTES + NONCE_BYTES + SALT_BYTES, ct_len);
-
-    // (optional) debug to confirm match
-    dprintln!("REVEAL nonce: {:02x?}", nonce);
-    dprintln!("REVEAL  salt: {:02x?}", salt);
-    dprintln!("REVEAL  ct+tag len: {}", ct.len());
-
-    // 3) Decrypt
-    let encrypted = crate::crypto::Encrypted { nonce, salt, ciphertext_and_tag: ct };
-    let mut pt = crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
-        .context("decrypt failed (bad passphrase or corrupted data)")?;
-
-    // 4) Decompress if you actually set a compression flag
-    // (if your flags is a u8 and you aren't setting a bit yet, skip this)
-    const FLAG_COMPRESSED: u8 = 0b0000_0010; // adjust only if you really use this bit
-    if (header.flags & FLAG_COMPRESSED) != 0 {
-        pt = zstd::stream::decode_all(&*pt).context("zstd decompress failed")?;
-    }
-
-    // 6) If your current header doesn't serialize crc32, skip the CRC check.
-    // Otherwise, if it DOES, compare it here.
-    // fs::write ...
+    // extract + decrypt + decompress (in-memory)
+    let pt = extract_payload_from_rgba8(&rgba, passphrase)?;
 
     std::fs::write(out_path, &pt)
         .with_context(|| format!("Failed to write {}", out_path.display()))?;
     Ok(())
+}
+
+/* ---------------- Public in-memory PNG API ---------------- */
+
+/// Encrypt and embed `payload` into the PNG-encoded `cover`, returning the
+/// resulting stego PNG bytes. Uses compression level 0 (no compression).
+pub fn encrypt_and_embed_png(
+    cover: &[u8],
+    payload: &[u8],
+    passphrase: &[u8],
+) -> Result<Vec<u8>> {
+    let mut rgba = image::load_from_memory(cover)
+        .context("Failed to decode cover PNG")?
+        .to_rgba8();
+
+    embed_payload_into_rgba8(&mut rgba, payload, passphrase, 0)?;
+
+    let mut cursor = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .context("Failed to encode stego PNG")?;
+    Ok(cursor.into_inner())
+}
+
+/// Extract and decrypt the payload from a PNG-encoded stego image.
+pub fn extract_and_decrypt_png(stego: &[u8], passphrase: &[u8]) -> Result<Vec<u8>> {
+    let rgba = image::load_from_memory(stego)
+        .context("Failed to decode stego PNG")?
+        .to_rgba8();
+    extract_payload_from_rgba8(&rgba, passphrase)
+}
+
+/* ---------------- Tests ---------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_cover_png(width: u32, height: u32) -> Vec<u8> {
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_fn(width, height, |x, y| {
+            Rgba([
+                (x % 256) as u8,
+                (y % 256) as u8,
+                (x.wrapping_add(y) % 256) as u8,
+                255,
+            ])
+        });
+        let mut cursor = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode cover png");
+        cursor.into_inner()
+    }
+
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        p.push(format!("stegoplus_test_{}_{}_{}", pid, nanos, tag));
+        p
+    }
+
+    #[test]
+    fn in_memory_hide_reveal_roundtrip() {
+        let cover = make_cover_png(64, 64);
+        let payload = b"hello in-memory world";
+        let pass = b"correct horse battery staple";
+
+        let stego = encrypt_and_embed_png(&cover, payload, pass).expect("embed");
+        let recovered = extract_and_decrypt_png(&stego, pass).expect("extract");
+        assert_eq!(recovered, payload);
+    }
+
+    #[test]
+    fn hide_file_then_in_memory_reveal() {
+        let cover = make_cover_png(64, 64);
+        let payload = b"file-to-memory payload";
+        let pass = b"passphrase";
+
+        let cover_path = temp_path("cover.png");
+        let stego_path = temp_path("stego.png");
+        let payload_path = temp_path("payload.bin");
+
+        std::fs::write(&cover_path, &cover).unwrap();
+        std::fs::write(&payload_path, payload).unwrap();
+
+        hide_file(&cover_path, &stego_path, pass, &payload_path, 0).expect("hide_file");
+
+        let stego_bytes = std::fs::read(&stego_path).unwrap();
+        let recovered = extract_and_decrypt_png(&stego_bytes, pass).expect("extract");
+        assert_eq!(recovered, payload);
+
+        let _ = std::fs::remove_file(&cover_path);
+        let _ = std::fs::remove_file(&stego_path);
+        let _ = std::fs::remove_file(&payload_path);
+    }
+
+    #[test]
+    fn in_memory_hide_then_reveal_file() {
+        let cover = make_cover_png(64, 64);
+        let payload = b"memory-to-file payload";
+        let pass = b"passphrase";
+
+        let stego = encrypt_and_embed_png(&cover, payload, pass).expect("embed");
+
+        let stego_path = temp_path("stego2.png");
+        let out_path = temp_path("out.bin");
+        std::fs::write(&stego_path, &stego).unwrap();
+
+        reveal_file(&stego_path, pass, &out_path).expect("reveal_file");
+        let recovered = std::fs::read(&out_path).unwrap();
+        assert_eq!(recovered, payload);
+
+        let _ = std::fs::remove_file(&stego_path);
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn wrong_passphrase_errors() {
+        let cover = make_cover_png(64, 64);
+        let payload = b"secret payload";
+        let stego = encrypt_and_embed_png(&cover, payload, b"pass1").expect("embed");
+        let result = extract_and_decrypt_png(&stego, b"pass2");
+        assert!(result.is_err(), "expected error with wrong passphrase");
+    }
+
+    #[test]
+    fn invalid_png_errors() {
+        let result = extract_and_decrypt_png(b"this is not a png", b"pass");
+        assert!(result.is_err(), "expected error for invalid PNG");
+    }
+
+    /* ---- Review follow-up regression tests ---- */
+
+    const FLAG_COMPRESSED_BIT: u8 = 0b0000_0010;
+
+    fn cover_rgba(width: u32, height: u32) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+        let png = make_cover_png(width, height);
+        image::load_from_memory(&png).expect("decode cover").to_rgba8()
+    }
+
+    fn encode_png(rgba: ImageBuffer<Rgba<u8>, Vec<u8>>) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+        cursor.into_inner()
+    }
+
+    /// Raw 14-byte header in the on-image layout:
+    /// magic(4) | version(1) | flags(1) | len(u32 BE) | crc32(u32 BE)
+    fn raw_header(len: u32) -> [u8; 14] {
+        let mut h = [0u8; 14];
+        h[0..4].copy_from_slice(&MAGIC);
+        h[4] = 1;
+        h[5] = 0;
+        h[6..10].copy_from_slice(&len.to_be_bytes());
+        h
+    }
+
+    /// Build a PNG whose LSB stream begins with `prefix` and is otherwise the
+    /// untouched cover.
+    fn png_with_embedded_prefix(width: u32, height: u32, prefix: &[u8]) -> Vec<u8> {
+        let mut rgba = cover_rgba(width, height);
+        embed_bits_into_rgba8(&mut rgba, &bytes_to_bits(prefix)).expect("embed prefix");
+        encode_png(rgba)
+    }
+
+    /// Run extraction under catch_unwind so a panic is reported as a distinct
+    /// failure rather than being confused with an Err.
+    fn extract_no_panic(stego: &[u8], pass: &[u8]) -> Result<Vec<u8>> {
+        std::panic::catch_unwind(|| extract_and_decrypt_png(stego, pass))
+            .expect("extract_and_decrypt_png panicked")
+    }
+
+    #[test]
+    fn hide_file_compressed_level6_then_in_memory_reveal() {
+        // Desktop and CLI call hide_file(..., 6); exercise that exact path.
+        let cover = make_cover_png(64, 64); // capacity 1024 bytes
+        let payload: Vec<u8> = b"StegoPlus compressed payload line. "
+            .iter()
+            .copied()
+            .cycle()
+            .take(4096) // larger than capacity: only fits if compression ran
+            .collect();
+        let pass = b"level six passphrase";
+
+        let cover_path = temp_path("cover_l6.png");
+        let stego_path = temp_path("stego_l6.png");
+        let payload_path = temp_path("payload_l6.bin");
+        let out_path = temp_path("out_l6.bin");
+
+        std::fs::write(&cover_path, &cover).unwrap();
+        std::fs::write(&payload_path, &payload).unwrap();
+
+        hide_file(&cover_path, &stego_path, pass, &payload_path, 6).expect("hide_file level 6");
+        let stego_bytes = std::fs::read(&stego_path).unwrap();
+
+        // Confirm the compressed flag really is set in the embedded header,
+        // so the zstd branch of the extractor is exercised.
+        let rgba = image::load_from_memory(&stego_bytes).unwrap().to_rgba8();
+        let hdr = extract_bytes_from_rgba8(&rgba, 0, 14);
+        assert_eq!(&hdr[0..4], &MAGIC);
+        assert_ne!(hdr[5] & FLAG_COMPRESSED_BIT, 0, "compressed flag not set");
+
+        let recovered = extract_and_decrypt_png(&stego_bytes, pass).expect("extract");
+        assert_eq!(recovered, payload);
+
+        // Parity: the desktop reveal path must recover the same bytes.
+        reveal_file(&stego_path, pass, &out_path).expect("reveal_file");
+        assert_eq!(std::fs::read(&out_path).unwrap(), payload);
+
+        for p in [&cover_path, &stego_path, &payload_path, &out_path] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn too_small_image_errors_without_panic() {
+        // Plain covers too small for header/nonce/salt (capacity < 42 bytes).
+        for (w, h) in [(1u32, 1u32), (4, 4), (8, 8), (12, 12)] {
+            let png = make_cover_png(w, h);
+            let r = extract_no_panic(&png, b"pass");
+            assert!(r.is_err(), "{w}x{h}: expected error");
+        }
+
+        // Valid magic + len=0 in an 8x8 image (16 bytes capacity): header
+        // parses and passes the capacity check, but nonce/salt are truncated.
+        // The pre-refactor reveal_file panicked here via .unwrap().
+        let png = png_with_embedded_prefix(8, 8, &raw_header(0));
+        let err = extract_no_panic(&png, b"pass").expect_err("expected error");
+        assert!(
+            format!("{err:#}").contains("too small"),
+            "unexpected error: {err:#}"
+        );
+
+        // Same through the file-based desktop path.
+        let stego_path = temp_path("tiny_stego.png");
+        let out_path = temp_path("tiny_out.bin");
+        std::fs::write(&stego_path, &png).unwrap();
+        let r = std::panic::catch_unwind(|| reveal_file(&stego_path, b"pass", &out_path))
+            .expect("reveal_file panicked");
+        assert!(r.is_err());
+        assert!(!out_path.exists(), "no output should be written on failure");
+        let _ = std::fs::remove_file(&stego_path);
+
+        // Embedding into a too-small cover must also fail cleanly.
+        let r = std::panic::catch_unwind(|| {
+            encrypt_and_embed_png(&make_cover_png(4, 4), b"x", b"pass")
+        })
+        .expect("encrypt_and_embed_png panicked");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn oversized_ciphertext_length_rejected() {
+        // 64x64 -> capacity 1024 bytes; overhead 42 -> max ct len 982.
+        let (w, h) = (64u32, 64u32);
+        let max_ct: u32 = ((w * h * 2) / 8) - 42;
+
+        for len in [max_ct + 1, max_ct + 1000, u32::MAX] {
+            let png = png_with_embedded_prefix(w, h, &raw_header(len));
+            let err = extract_no_panic(&png, b"pass").expect_err("expected error");
+            assert!(
+                format!("{err:#}").contains("exceeds image capacity"),
+                "len={len}: unexpected error: {err:#}"
+            );
+        }
+
+        // Boundary: exactly max_ct is allowed by the capacity check and must
+        // fail later at authentication, not at the size check.
+        let png = png_with_embedded_prefix(w, h, &raw_header(max_ct));
+        let err = extract_no_panic(&png, b"pass").expect_err("expected error");
+        let msg = format!("{err:#}");
+        assert!(!msg.contains("exceeds image capacity"), "boundary rejected: {msg}");
+        assert!(msg.contains("decrypt failed"), "unexpected error: {msg}");
+    }
 }
