@@ -6,6 +6,8 @@ edition = "2021"
 [lib]
 name = "stegoplus_core"
 path = "src/lib.rs"
+# rlib: used by the CLI and desktop crates. staticlib: native linking (e.g. iOS).
+crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 aes-gcm = "0.10"
