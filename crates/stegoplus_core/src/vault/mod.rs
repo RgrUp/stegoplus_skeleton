@@ -8,11 +8,13 @@
 //!   [`crate::crypto::encrypt_aes_gcm_scrypt`] and [`crate::stego`]
 //!   unchanged; [`open_vault`] / [`deserialize`] consume the plaintext
 //!   recovered from the reverse path. Nothing in this module writes
-//!   vault bytes (plaintext or encrypted) to disk — [`embed_vault`] and
-//!   [`open_vault`] work entirely on in-memory PNG byte buffers; a later
-//!   phase decides whether/how to persist them.
-//! - **No UI, no CLI, no FFI, no vault-image replacement/backup logic.**
-//!   Pure Rust data/logic only.
+//!   plaintext vault bytes to disk — [`embed_vault`] and [`open_vault`]
+//!   work entirely on in-memory PNG byte buffers. The `persist` functions
+//!   ([`create_vault_file`], [`save_vault_file`], [`load_vault_file`],
+//!   [`restore_vault_from_backup`], ...) write only the resulting
+//!   *encrypted* PNG, via verified temp files, atomic rename, and a
+//!   one-generation encrypted backup.
+//! - **No UI, no CLI, no FFI.** Pure Rust data/logic only.
 //!
 //! ## Memory handling
 //! `password` and `notes` are stored in [`zeroize::Zeroizing`] buffers on
@@ -43,16 +45,24 @@ mod codec;
 mod credential;
 mod errors;
 mod image;
+mod persist;
 mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod persist_tests;
 
 pub use codec::{deserialize, serialize, VAULT_MAGIC, VAULT_VERSION};
 pub use credential::{Credential, CredentialSummary, CredentialUpdate};
 pub use errors::VaultError;
 pub use image::{embed_vault, open_vault, VaultImageError};
+pub use persist::{
+    backup_path_for, cleanup_stale_temp_files, create_vault_file, load_vault_file,
+    load_vault_file_with_fallback, restore_vault_from_backup, save_vault_file, LoadSource,
+    PersistError, RestoreReport, SaveReport, MAX_VAULT_IMAGE_BYTES,
+};
 pub use store::Vault;
 
 /// Maximum number of credentials a vault will hold, or accept while

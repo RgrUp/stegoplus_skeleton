@@ -7,7 +7,8 @@ pub mod errors;
 pub mod generators;
 /// In-memory credential vault: data model, CRUD, versioned plaintext
 /// (de)serialization, and an in-memory bridge to the existing encrypted
-/// PNG pipeline (`embed_vault`/`open_vault`).
+/// PNG pipeline (`embed_vault`/`open_vault`), and safe file persistence of
+/// the encrypted vault image (`create_vault_file`/`save_vault_file`/...).
 pub mod vault;
 /// C-compatible FFI bridge (`stgplus_*` symbols).
 pub mod ffi;
@@ -19,8 +20,9 @@ pub use generators::{
     generate_password_default, GeneratorError, PassphraseOptions, PasswordOptions,
 };
 pub use vault::{
-    embed_vault, open_vault, Credential, CredentialSummary, CredentialUpdate, Vault, VaultError,
-    VaultImageError,
+    create_vault_file, embed_vault, load_vault_file, load_vault_file_with_fallback, open_vault,
+    restore_vault_from_backup, save_vault_file, Credential, CredentialSummary, CredentialUpdate,
+    PersistError, Vault, VaultError, VaultImageError,
 };
 
 /*
