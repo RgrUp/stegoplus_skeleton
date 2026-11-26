@@ -518,3 +518,82 @@ fn decoding_never_panics_on_arbitrary_or_truncated_input() {
         assert!(result.is_ok(), "deserialize panicked on input of length {}", data.len());
     }
 }
+
+// ---------------------------------------------------------------------
+// Plaintext memory handling (Phase 3C hardening)
+// ---------------------------------------------------------------------
+
+#[test]
+fn serialize_writes_into_a_single_exactly_sized_allocation() {
+    // Mixed optional fields and lengths, so a growing Vec would almost
+    // certainly end with spare capacity.
+    let mut vault = Vault::new();
+    for i in 0..37 {
+        vault
+            .add_credential(
+                format!("svc-{i}"),
+                "u".repeat(i),
+                format!("pw-{}", "x".repeat(i * 3)),
+                (i % 2 == 0).then(|| format!("https://example.test/{i}")),
+                (i % 3 == 0).then(|| "n".repeat(i * 7)),
+            )
+            .unwrap();
+    }
+    let out = serialize(&vault).unwrap();
+    assert_eq!(out.capacity(), out.len(), "serialize must not over-allocate or reallocate");
+    // Still the same wire format.
+    let back = deserialize(&out).unwrap();
+    assert_eq!(back.len(), vault.len());
+    for cred in vault.iter() {
+        assert_eq!(back.get(cred.id()).unwrap(), cred);
+    }
+}
+
+#[test]
+fn serialize_rejects_oversized_vault_before_allocating() {
+    let mut vault = Vault::new();
+    vault.add_credential("svc", "u", "x".repeat(MAX_FIELD_LEN + 1), None, None).unwrap();
+    assert!(matches!(serialize(&vault), Err(VaultError::FieldTooLarge { .. })));
+}
+
+#[test]
+fn decoder_failure_after_a_decoded_password_is_reported_cleanly() {
+    // One entry: valid password field, then a field with invalid UTF-8.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&VAULT_MAGIC);
+    blob.extend_from_slice(&VAULT_VERSION.to_be_bytes());
+    blob.extend_from_slice(&1u32.to_be_bytes());
+    blob.extend_from_slice(&7u64.to_be_bytes());
+    blob.extend_from_slice(&0i64.to_be_bytes());
+    blob.push(3);
+    for (tag, value) in [(3u8, &b"decoded-secret"[..]), (1, b"svc"), (2, &[0xFF, 0xFE][..])] {
+        blob.push(tag);
+        blob.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        blob.extend_from_slice(value);
+    }
+    assert!(matches!(deserialize(&blob), Err(VaultError::InvalidUtf8)));
+
+    // Duplicate password tag after a decoded password.
+    let mut dup = blob[..blob.len() - (1 + 2 + 2)].to_vec();
+    dup.push(3);
+    dup.extend_from_slice(&3u16.to_be_bytes());
+    dup.extend_from_slice(b"two");
+    assert!(matches!(deserialize(&dup), Err(VaultError::DuplicateField(3))));
+}
+
+#[test]
+fn rejected_update_leaves_credential_unchanged() {
+    let (mut vault, ids) = vault_with(1);
+    let before = vault.get(ids[0]).unwrap().password().to_string();
+    let update = CredentialUpdate::new().service("").password("new-secret").notes(Some("new-notes".into()));
+    assert_eq!(vault.update_credential(ids[0], update), Err(VaultError::EmptyService));
+    assert_eq!(vault.get(ids[0]).unwrap().password(), before);
+
+    // A discarded (never applied) update, and a clone of one, drop cleanly.
+    let update = CredentialUpdate::new().password("unused-secret");
+    let copy = update.clone();
+    drop(update);
+    assert!(format!("{copy:?}").contains("<redacted>"));
+    drop(copy);
+    assert_eq!(vault.update_credential(999, CredentialUpdate::new().password("x")), Err(VaultError::NotFound(999)));
+}

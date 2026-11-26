@@ -16,6 +16,8 @@
 //! bounds-checked — every read goes through [`ByteReader`], which turns a
 //! short buffer into [`VaultError::Truncated`] instead of a panic.
 
+use zeroize::Zeroizing;
+
 use super::credential::Credential;
 use super::errors::VaultError;
 use super::store::Vault;
@@ -50,7 +52,21 @@ pub fn serialize(vault: &Vault) -> Result<Vec<u8>, VaultError> {
         return Err(VaultError::TooManyEntries { declared: vault.len() as u32, max: MAX_ENTRIES });
     }
 
-    let mut out = Vec::new();
+    // Size the output exactly before allocating it, so the plaintext is
+    // written into a single allocation that never reallocates (a growing
+    // Vec would leave unwiped partial copies of the plaintext behind in
+    // freed memory). Field and blob limits are enforced here too, so no
+    // plaintext buffer is allocated at all for a vault that can't encode.
+    let mut total: usize = 4 + 2 + 4;
+    for cred in vault.iter() {
+        total += encoded_entry_len(cred)?;
+        if total > MAX_BLOB_LEN {
+            return Err(VaultError::BlobTooLarge { len: total, max: MAX_BLOB_LEN });
+        }
+    }
+
+    // Built inside `Zeroizing` so an unexpected early return wipes it.
+    let mut out = Zeroizing::new(Vec::with_capacity(total));
     out.extend_from_slice(&VAULT_MAGIC);
     out.extend_from_slice(&VAULT_VERSION.to_be_bytes());
     out.extend_from_slice(&(vault.len() as u32).to_be_bytes());
@@ -58,38 +74,63 @@ pub fn serialize(vault: &Vault) -> Result<Vec<u8>, VaultError> {
     for cred in vault.iter() {
         encode_entry(cred, &mut out)?;
     }
+    debug_assert_eq!(out.len(), total, "pre-computed size must match the encoding");
 
-    if out.len() > MAX_BLOB_LEN {
-        return Err(VaultError::BlobTooLarge { len: out.len(), max: MAX_BLOB_LEN });
+    // Move the buffer out without copying; the emptied wrapper drops
+    // harmlessly. The caller now owns (and should wipe) the plaintext.
+    Ok(std::mem::take(&mut *out))
+}
+
+/// The (tag, value) pairs [`encode_entry`] writes for `cred`, in order.
+/// Borrows only; copies nothing.
+fn entry_fields(cred: &Credential) -> ([(u8, &[u8]); 5], usize) {
+    let mut fields: [(u8, &[u8]); 5] = [(0, &[]); 5];
+    let mut n = 0;
+    fields[n] = (TAG_SERVICE, cred.service().as_bytes());
+    n += 1;
+    fields[n] = (TAG_USERNAME, cred.username().as_bytes());
+    n += 1;
+    fields[n] = (TAG_PASSWORD, cred.password().as_bytes());
+    n += 1;
+    if let Some(notes) = cred.notes() {
+        fields[n] = (TAG_NOTES, notes.as_bytes());
+        n += 1;
     }
-    Ok(out)
+    if let Some(url) = cred.url() {
+        fields[n] = (TAG_URL, url.as_bytes());
+        n += 1;
+    }
+    (fields, n)
+}
+
+/// Exact encoded length of one entry; enforces [`MAX_FIELD_LEN`].
+fn encoded_entry_len(cred: &Credential) -> Result<usize, VaultError> {
+    let (fields, n) = entry_fields(cred);
+    let mut len = 8 + 8 + 1;
+    for (_, bytes) in &fields[..n] {
+        if bytes.len() > MAX_FIELD_LEN {
+            return Err(VaultError::FieldTooLarge { len: bytes.len(), max: MAX_FIELD_LEN });
+        }
+        len += 1 + 2 + bytes.len();
+    }
+    Ok(len)
 }
 
 fn encode_entry(cred: &Credential, out: &mut Vec<u8>) -> Result<(), VaultError> {
     out.extend_from_slice(&cred.id().to_be_bytes());
     out.extend_from_slice(&cred.updated_at().to_be_bytes());
 
-    let mut fields: Vec<(u8, &[u8])> = Vec::with_capacity(5);
-    fields.push((TAG_SERVICE, cred.service().as_bytes()));
-    fields.push((TAG_USERNAME, cred.username().as_bytes()));
-    fields.push((TAG_PASSWORD, cred.password().as_bytes()));
-    if let Some(notes) = cred.notes() {
-        fields.push((TAG_NOTES, notes.as_bytes()));
-    }
-    if let Some(url) = cred.url() {
-        fields.push((TAG_URL, url.as_bytes()));
-    }
-
-    for (_, bytes) in &fields {
+    let (fields, n) = entry_fields(cred);
+    for (_, bytes) in &fields[..n] {
         if bytes.len() > MAX_FIELD_LEN {
             return Err(VaultError::FieldTooLarge { len: bytes.len(), max: MAX_FIELD_LEN });
         }
     }
 
-    // fields.len() is always <= 5 here, so the u8 cast below never truncates.
-    out.push(fields.len() as u8);
-    for (tag, bytes) in fields {
-        out.push(tag);
+    // n is always <= 5 here, so the u8 cast below never truncates.
+    out.push(n as u8);
+    for (tag, bytes) in &fields[..n] {
+        out.push(*tag);
         out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
         out.extend_from_slice(bytes);
     }
@@ -135,11 +176,15 @@ fn decode_entry(r: &mut ByteReader<'_>) -> Result<Credential, VaultError> {
     let updated_at = r.read_i64_be()?;
     let field_count = r.read_u8()?;
 
-    let mut service: Option<String> = None;
-    let mut username: Option<String> = None;
-    let mut password: Option<String> = None;
-    let mut url: Option<String> = None;
-    let mut notes: Option<String> = None;
+    // Every decoded field is held in `Zeroizing` until the entry is
+    // complete, so a failure partway through (duplicate tag, missing
+    // field, truncation, bad UTF-8 in a later field) wipes whatever was
+    // already decoded instead of freeing it in the clear.
+    let mut service: Option<Zeroizing<String>> = None;
+    let mut username: Option<Zeroizing<String>> = None;
+    let mut password: Option<Zeroizing<String>> = None;
+    let mut url: Option<Zeroizing<String>> = None;
+    let mut notes: Option<Zeroizing<String>> = None;
 
     for _ in 0..field_count {
         let tag = r.read_u8()?;
@@ -162,7 +207,9 @@ fn decode_entry(r: &mut ByteReader<'_>) -> Result<Credential, VaultError> {
         if slot.is_some() {
             return Err(VaultError::DuplicateField(tag));
         }
-        *slot = Some(String::from_utf8(bytes.to_vec()).map_err(|_| VaultError::InvalidUtf8)?);
+        // Validate in place first: on invalid UTF-8 nothing is copied.
+        let text = std::str::from_utf8(bytes).map_err(|_| VaultError::InvalidUtf8)?;
+        *slot = Some(Zeroizing::new(String::from(text)));
     }
 
     let service = service.ok_or(VaultError::MissingField("service"))?;
@@ -172,7 +219,21 @@ fn decode_entry(r: &mut ByteReader<'_>) -> Result<Credential, VaultError> {
         return Err(VaultError::EmptyService);
     }
 
-    Ok(Credential::from_parts(id, service, username, password, url, notes, updated_at))
+    // Move each String out of its wrapper without copying; `from_parts`
+    // re-wraps password and notes in `Zeroizing` on the `Credential`.
+    Ok(Credential::from_parts(
+        id,
+        take_string(service),
+        take_string(username),
+        take_string(password),
+        url.map(take_string),
+        notes.map(take_string),
+        updated_at,
+    ))
+}
+
+fn take_string(mut s: Zeroizing<String>) -> String {
+    std::mem::take(&mut *s)
 }
 
 /// A minimal bounds-checked cursor over an untrusted byte slice. Every

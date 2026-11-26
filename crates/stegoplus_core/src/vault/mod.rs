@@ -21,19 +21,30 @@
 //! `password` and `notes` are stored in [`zeroize::Zeroizing`] buffers on
 //! [`Credential`], so the backing allocation is overwritten when a field
 //! is replaced ([`CredentialUpdate`]) or the credential is dropped
-//! (including [`Vault::delete_credential`]'s removal). This is real but
-//! partial protection — it does **not** cover:
+//! (including [`Vault::delete_credential`]'s removal). Additionally:
+//! - [`serialize`] sizes its output exactly and writes it into a single
+//!   allocation (no reallocation leaves partial plaintext copies behind);
+//!   [`embed_vault`] holds that buffer in `Zeroizing`.
+//! - [`deserialize`] holds every decoded field in `Zeroizing` until the
+//!   entry is complete and validates UTF-8 without copying, so failures
+//!   partway through an entry wipe what was already decoded.
+//! - [`CredentialUpdate`] wipes its password/notes when dropped unapplied
+//!   (e.g. after an error).
+//! - The stego layer no longer copies the plaintext before encryption and
+//!   holds decrypted/decompressed buffers in `Zeroizing`.
+//!
+//! This is best-effort, partial protection. It does **not** cover:
+//! - `service`, `username` and `url`, which are plain `String`s by design.
 //! - The `String`s a caller passes into [`Vault::add_credential`] or
 //!   builds a [`CredentialUpdate`] from; ownership moves in, but whatever
 //!   produced that `String` may have left copies behind (e.g. earlier
 //!   buffers, or a value cloned before the call).
-//! - [`serialize`]'s output `Vec<u8>` — it is, by design, the plaintext
-//!   about to be encrypted, so it necessarily holds every secret in the
-//!   clear; nothing in this phase zeroizes it, since the encrypting layer
-//!   (not yet implemented) is what should own that buffer's lifetime.
-//! - [`deserialize`]'s intermediate `String`s, built via
-//!   `String::from_utf8` from the input slice, before they're wrapped
-//!   into `Zeroizing` inside [`Credential::from_parts`].
+//! - [`serialize`]'s returned `Vec<u8>` when called directly: the caller
+//!   owns it and must wipe it.
+//! - Copies made inside dependencies: zstd's internal (de)compression
+//!   buffers, AES-GCM/scrypt internals, and the image codec.
+//! - Compiler-introduced copies (moves, spills to the stack/registers),
+//!   swap/hibernation, and core dumps.
 //! - [`Credential::password`]/[`Credential::notes`] return plain `&str`;
 //!   anything the caller does with that borrow (clone it, print it) is
 //!   outside this module's control.

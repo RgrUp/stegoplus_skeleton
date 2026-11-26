@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::header::{Header, MAGIC, Flags, Cipher};
 use crate::crypto; // your encrypt/decrypt functions
 use zstd::stream::encode_all;
+use zeroize::Zeroizing;
 use std::fs;
 
 macro_rules! dprintln {
@@ -238,17 +239,22 @@ fn embed_payload_into_rgba8(
     passphrase: &[u8],
     compress_level: i32, // 0 = off, else 0..=21 zstd
 ) -> Result<()> {
-    // compress
-    let (flags, payload_after_comp) = if compress_level > 0 {
-        let comp = encode_all(plaintext, compress_level as i32)
-            .context("zstd compress failed")?;
-        (Flags::COMPRESSED, comp)
+    // compress (optional). The uncompressed path borrows `plaintext`
+    // instead of copying it; a compressed copy is still plaintext-derived,
+    // so it lives in `Zeroizing` and is wiped on every return path.
+    let compressed: Option<Zeroizing<Vec<u8>>> = if compress_level > 0 {
+        Some(Zeroizing::new(
+            encode_all(plaintext, compress_level as i32).context("zstd compress failed")?,
+        ))
     } else {
-        (Flags::from_bits_truncate(0), plaintext.to_vec())
+        None
     };
+    let flags = if compressed.is_some() { Flags::COMPRESSED } else { Flags::from_bits_truncate(0) };
+    let payload_after_comp: &[u8] = compressed.as_deref().map(Vec::as_slice).unwrap_or(plaintext);
 
-    // encrypt
-    let enc = crypto::encrypt_aes_gcm_scrypt(&payload_after_comp, passphrase)
+    // encrypt (AES-GCM encrypts its own copy in place, so it holds
+    // ciphertext, not plaintext, by the time it is returned)
+    let enc = crypto::encrypt_aes_gcm_scrypt(payload_after_comp, passphrase)
         .context("encrypt failed")?;
 
     // build header
@@ -368,16 +374,23 @@ fn extract_payload_from_rgba8(
 
     // 3) Decrypt
     let encrypted = crate::crypto::Encrypted { nonce, salt, ciphertext_and_tag: ct };
-    let mut pt = crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
-        .context("decrypt failed (bad passphrase or corrupted data)")?;
+    // Decrypted plaintext is held in `Zeroizing` so that every early
+    // return (e.g. a failed decompression, which an attacker can force by
+    // flipping the unauthenticated compression flag) wipes it.
+    let mut pt = Zeroizing::new(
+        crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
+            .context("decrypt failed (bad passphrase or corrupted data)")?,
+    );
 
-    // 4) Decompress if the compression flag is set
+    // 4) Decompress if the compression flag is set (the compressed
+    //    plaintext is wiped when `pt` is replaced)
     const FLAG_COMPRESSED: u8 = 0b0000_0010;
     if (header.flags & FLAG_COMPRESSED) != 0 {
-        pt = zstd::stream::decode_all(&*pt).context("zstd decompress failed")?;
+        pt = Zeroizing::new(zstd::stream::decode_all(&pt[..]).context("zstd decompress failed")?);
     }
 
-    Ok(pt)
+    // Hand the buffer to the caller without copying it.
+    Ok(std::mem::take(&mut *pt))
 }
 
 /* ---------------- Public API: hide / reveal ---------------- */
@@ -738,6 +751,20 @@ mod tests {
         let png = encode_png(rgba);
         assert_eq!(header_of(&png).crc32, 0);
         assert_eq!(extract_and_decrypt_png(&png, b"pass").unwrap(), vec![b'z'; 400]);
+    }
+
+    #[test]
+    fn forced_compression_flag_on_uncompressed_payload_fails_cleanly() {
+        // The flag byte is outside the AEAD, so an attacker can set it. The
+        // decrypted (uncompressed) plaintext then fails zstd decoding; this
+        // must surface as an error (and the buffer is wiped on that path).
+        let stego = encrypt_and_embed_png(&make_cover_png(64, 64), b"not zstd data", b"pass").unwrap();
+        let mut rgba = image::load_from_memory(&stego).unwrap().to_rgba8();
+        let mut header = extract_bytes_from_rgba8(&rgba, 0, 14);
+        header[5] |= 0b0000_0010;
+        embed_bits_into_rgba8(&mut rgba, &bytes_to_bits(&header)).unwrap();
+        let err = extract_no_panic(&encode_png(rgba), b"pass").expect_err("must fail");
+        assert!(format!("{err:#}").contains("zstd decompress failed"), "{err:#}");
     }
 
     #[test]
