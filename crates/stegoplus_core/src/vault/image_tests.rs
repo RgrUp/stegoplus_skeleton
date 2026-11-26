@@ -269,6 +269,76 @@ fn embed_does_not_modify_the_vault_or_the_cover_bytes() {
     assert_vaults_equal(&vault, &vault_snapshot);
 }
 
+// ---------------------------------------------------------------------
+// Header checksum remediation / embedded-stream confidentiality
+// ---------------------------------------------------------------------
+
+/// Reads the first `n` bytes of the LSB stream (R then B channel, row
+/// major) exactly as `stego` embeds it, independently of `stego`'s own
+/// helpers.
+fn lsb_stream(png: &[u8], n: usize) -> Vec<u8> {
+    let rgba = ::image::load_from_memory(png).unwrap().to_rgba8();
+    let mut bits = Vec::with_capacity(n * 8);
+    'outer: for px in rgba.pixels() {
+        for ch in [0usize, 2] {
+            bits.push(px.0[ch] & 1);
+            if bits.len() == n * 8 {
+                break 'outer;
+            }
+        }
+    }
+    bits.chunks(8).map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | b)).collect()
+}
+
+#[test]
+fn new_vault_image_header_has_zero_crc_and_no_plaintext_in_stream() {
+    let vault = vault_with_fixtures(3);
+    let plaintext = serialize(&vault).unwrap();
+    let stego = embed_vault(&vault, &roomy_cover(), b"synthetic-test-passphrase-c").unwrap();
+
+    let stream = lsb_stream(&stego, 14 + 12 + 16 + plaintext.len() + 16);
+    assert_eq!(&stream[0..4], b"STG+");
+    assert_eq!(&stream[10..14], &[0, 0, 0, 0], "header CRC must be zero");
+    assert_ne!(crate::header::Header::crc32(&plaintext), 0);
+
+    for needle in [&VAULT_MAGIC[..], b"pw-0-S3cret!", b"service-1", b"note 2"] {
+        assert!(
+            !stream.windows(needle.len()).any(|w| w == needle),
+            "embedded stream contains plaintext {:?}",
+            String::from_utf8_lossy(needle)
+        );
+    }
+}
+
+#[test]
+fn legacy_v1_vault_image_with_plaintext_crc_still_opens() {
+    // Produced by the pre-fix writer at baseline 9a5af93 (synthetic data).
+    const LEGACY: &[u8] = include_bytes!("../../testdata/legacy_v1_vault.png");
+    const PASS: &[u8] = b"legacy-fixture-passphrase";
+
+    let vault = open_vault(LEGACY, PASS).expect("legacy vault opens");
+    assert_eq!(vault.len(), 2);
+    let mut creds: Vec<_> = vault.iter().collect();
+    creds.sort_by(|a, b| a.service().cmp(b.service()));
+    assert_eq!(
+        (creds[0].service(), creds[0].username(), creds[0].password()),
+        ("legacy-service-a", "legacy-user-a", "legacy-pw-a")
+    );
+    assert_eq!(creds[0].url(), Some("https://legacy.example.test/a"));
+    assert_eq!(creds[0].notes(), Some("legacy note a"));
+    assert_eq!(
+        (creds[1].service(), creds[1].username(), creds[1].password(), creds[1].url(), creds[1].notes()),
+        ("legacy-service-b", "legacy-user-b", "legacy-pw-b", None, None)
+    );
+
+    // Confirms the fixture carries the legacy plaintext CRC.
+    let plaintext = serialize(&vault).unwrap();
+    let header = lsb_stream(LEGACY, 14);
+    assert_eq!(&header[10..14], &crate::header::Header::crc32(&plaintext).to_be_bytes());
+
+    assert!(matches!(open_vault(LEGACY, b"wrong"), Err(VaultImageError::ExtractFailed(_))));
+}
+
 #[test]
 fn stego_extract_and_decrypt_png_recovers_the_exact_vlt1_bytes() {
     let vault = vault_with_fixtures(4);

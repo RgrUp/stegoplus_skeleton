@@ -260,9 +260,15 @@ fn embed_payload_into_rgba8(
         nonce: enc.nonce,
         salt: enc.salt, // assuming your Encrypted carries salt used for KDF
         payload_len: enc.ciphertext_and_tag.len() as u64,
-        meta_crc32: crate::header::Header::crc32(&payload_after_comp), // optional integrity of plaintext (inside enc scope is better; ok for v1 demo)
+        // Both CRC fields are deliberately zero. The header is stored
+        // unencrypted, so a CRC of the (compressed) plaintext here would let
+        // anyone holding the image test plaintext guesses without the
+        // passphrase. No reader has ever validated these fields (integrity
+        // comes from the AES-GCM tag), so writing zero keeps the 14-byte v1
+        // layout and stays readable by old and new readers alike.
+        meta_crc32: 0,
         len: (enc.ciphertext_and_tag.len() as u32),
-        crc32: crate::header::Header::crc32(&payload_after_comp),
+        crc32: 0,
     };
 
     let header_bytes = header.to_bytes();
@@ -696,5 +702,52 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(!msg.contains("exceeds image capacity"), "boundary rejected: {msg}");
         assert!(msg.contains("decrypt failed"), "unexpected error: {msg}");
+    }
+
+    /* ---- Header checksum remediation (Phase 3C hardening) ---- */
+
+    /// Legacy image produced by the pre-fix writer (baseline 9a5af93):
+    /// header CRC = crc32(plaintext). Synthetic payload and passphrase.
+    const LEGACY_V1_MESSAGE_PNG: &[u8] = include_bytes!("../testdata/legacy_v1_message.png");
+    const LEGACY_PASS: &[u8] = b"legacy-fixture-passphrase";
+    const LEGACY_MESSAGE: &[u8] = b"legacy v1 synthetic message";
+
+    fn header_of(png: &[u8]) -> Header {
+        let rgba = image::load_from_memory(png).expect("decode").to_rgba8();
+        Header::from_bytes(&extract_bytes_from_rgba8(&rgba, 0, 14)).expect("header")
+    }
+
+    #[test]
+    fn new_images_store_zero_crc_in_header() {
+        let cover = make_cover_png(64, 64);
+        for payload in [&b"some plaintext"[..], b"", &[0xAB; 300][..]] {
+            let stego = encrypt_and_embed_png(&cover, payload, b"pass").expect("embed");
+            let h = header_of(&stego);
+            assert_eq!(h.crc32, 0, "header CRC must not be derived from plaintext");
+            if !payload.is_empty() {
+                assert_ne!(Header::crc32(payload), 0, "sanity: a plaintext CRC would be non-zero");
+            }
+            assert_eq!(extract_and_decrypt_png(&stego, b"pass").unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn compressed_path_also_stores_zero_crc() {
+        let mut rgba = cover_rgba(64, 64);
+        embed_payload_into_rgba8(&mut rgba, &[b'z'; 400], b"pass", 6).expect("embed");
+        let png = encode_png(rgba);
+        assert_eq!(header_of(&png).crc32, 0);
+        assert_eq!(extract_and_decrypt_png(&png, b"pass").unwrap(), vec![b'z'; 400]);
+    }
+
+    #[test]
+    fn legacy_v1_image_with_plaintext_crc_remains_readable() {
+        // Prove the fixture really is legacy-format (CRC of plaintext)...
+        let h = header_of(LEGACY_V1_MESSAGE_PNG);
+        assert_eq!(h.version, 1);
+        assert_eq!(h.crc32, Header::crc32(LEGACY_MESSAGE));
+        // ...and that the current reader still opens it.
+        assert_eq!(extract_and_decrypt_png(LEGACY_V1_MESSAGE_PNG, LEGACY_PASS).unwrap(), LEGACY_MESSAGE);
+        assert!(extract_and_decrypt_png(LEGACY_V1_MESSAGE_PNG, b"wrong").is_err());
     }
 }
