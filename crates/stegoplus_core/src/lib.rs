@@ -22,7 +22,7 @@ pub use generators::{
 pub use vault::{
     create_vault_file, embed_vault, load_vault_file, load_vault_file_with_fallback, open_vault,
     restore_vault_from_backup, save_vault_file, Credential, CredentialSummary, CredentialUpdate,
-    PersistError, Vault, VaultError, VaultImageError,
+    LoadedVault, PersistError, Vault, VaultError, VaultFingerprint, VaultImageError,
 };
 
 /*

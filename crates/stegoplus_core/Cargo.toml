@@ -20,3 +20,4 @@ anyhow = "1.0"
 thiserror = "1.0"
 scrypt = "0.11"
 crc32fast = "1"
+sha2 = "0.10"         # SHA-256 vault image fingerprints (optimistic concurrency)

@@ -339,6 +339,71 @@ fn legacy_v1_vault_image_with_plaintext_crc_still_opens() {
     assert!(matches!(open_vault(LEGACY, b"wrong"), Err(VaultImageError::ExtractFailed(_))));
 }
 
+// ---------------------------------------------------------------------
+// Image size limits (hostile dimensions)
+// ---------------------------------------------------------------------
+
+/// A syntactically plausible PNG (signature, IHDR with valid CRC, tiny
+/// IDAT, IEND) declaring `width`x`height` without the pixel data.
+pub(super) fn png_header_only(width: u32, height: u32) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_input = kind.to_vec();
+        crc_input.extend_from_slice(data);
+        out.extend_from_slice(&crate::header::Header::crc32(&crc_input).to_be_bytes());
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA, no interlace
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+#[test]
+fn hostile_image_dimensions_are_rejected_before_decoding() {
+    let pass = b"synthetic-test-passphrase-d";
+    for (w, h) in [(100_000, 100_000), (u32::MAX, u32::MAX), (MAX_IMAGE_DIMENSION + 1, 1), (1, MAX_IMAGE_DIMENSION + 1), (4097, 4097)] {
+        let png = png_header_only(w, h);
+        match open_vault(&png, pass) {
+            Err(VaultImageError::ImageTooLarge { width, height }) => assert_eq!((width, height), (w, h)),
+            other => panic!("{w}x{h}: expected ImageTooLarge, got {other:?}"),
+        }
+        match embed_vault(&Vault::new(), &png, pass) {
+            Err(VaultImageError::ImageTooLarge { .. }) => {}
+            other => panic!("{w}x{h}: expected ImageTooLarge on embed, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn real_over_limit_cover_is_rejected_and_limits_allow_normal_sizes() {
+    let wide = make_cover_png(MAX_IMAGE_DIMENSION + 1, 1);
+    assert!(matches!(
+        embed_vault(&vault_with_fixtures(1), &wide, b"pass"),
+        Err(VaultImageError::ImageTooLarge { .. })
+    ));
+    // Exactly at the per-side limit (and well under the pixel limit) is fine.
+    let at_limit = make_cover_png(MAX_IMAGE_DIMENSION, 4);
+    let stego = embed_vault(&vault_with_fixtures(1), &at_limit, b"pass").expect("at-limit cover accepted");
+    assert_eq!(open_vault(&stego, b"pass").unwrap().len(), 1);
+    // 4032x3024 (a typical 12 MP phone photo) is under the pixel limit.
+    const { assert!((4032u64 * 3024) <= MAX_IMAGE_PIXELS) };
+}
+
+#[test]
+fn non_png_or_truncated_images_fail_cleanly() {
+    for bad in [&b""[..], b"\x89PNG\r\n\x1a\n", b"GIF89a................................", &png_header_only(4, 4)[..20]] {
+        assert!(matches!(open_vault(bad, b"pass"), Err(VaultImageError::ExtractFailed(_))));
+        assert!(matches!(embed_vault(&Vault::new(), bad, b"pass"), Err(VaultImageError::EmbedFailed(_))));
+    }
+}
+
 #[test]
 fn stego_extract_and_decrypt_png_recovers_the_exact_vlt1_bytes() {
     let vault = vault_with_fixtures(4);

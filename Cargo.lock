@@ -1281,6 +1281,7 @@ dependencies = [
  "image",
  "rand 0.8.5",
  "scrypt",
+ "sha2",
  "thiserror 1.0.69",
  "zeroize",
  "zstd",

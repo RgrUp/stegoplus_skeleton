@@ -12,8 +12,9 @@
 //!   work entirely on in-memory PNG byte buffers. The `persist` functions
 //!   ([`create_vault_file`], [`save_vault_file`], [`load_vault_file`],
 //!   [`restore_vault_from_backup`], ...) write only the resulting
-//!   *encrypted* PNG, via verified temp files, atomic rename, and a
-//!   one-generation encrypted backup.
+//!   *encrypted* PNG, via verified temp files, atomic rename, a
+//!   one-generation encrypted backup, an exclusive lock, and fingerprint
+//!   (optimistic concurrency) checks.
 //! - **No UI, no CLI, no FFI.** Pure Rust data/logic only.
 //!
 //! ## Memory handling
@@ -57,11 +58,12 @@ mod persist_tests;
 pub use codec::{deserialize, serialize, VAULT_MAGIC, VAULT_VERSION};
 pub use credential::{Credential, CredentialSummary, CredentialUpdate};
 pub use errors::VaultError;
-pub use image::{embed_vault, open_vault, VaultImageError};
+pub use image::{embed_vault, open_vault, VaultImageError, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS};
 pub use persist::{
     backup_path_for, cleanup_stale_temp_files, create_vault_file, load_vault_file,
-    load_vault_file_with_fallback, restore_vault_from_backup, save_vault_file, LoadSource,
-    PersistError, RestoreReport, SaveReport, MAX_VAULT_IMAGE_BYTES,
+    load_vault_file_with_fallback, lock_path_for, restore_vault_from_backup, save_vault_file,
+    Durability, LoadSource, LoadedVault, PersistError, RestoreReport, SaveReport, VaultFingerprint,
+    MAX_VAULT_IMAGE_BYTES,
 };
 pub use store::Vault;
 
