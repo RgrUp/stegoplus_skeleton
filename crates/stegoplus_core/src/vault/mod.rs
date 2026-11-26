@@ -3,12 +3,16 @@
 //! `CREDENTIAL_VAULT_FORMAT_DESIGN.md`.
 //!
 //! ## What this module does *not* do
-//! - **No encryption, no PNG embedding, no disk I/O.** [`serialize`]
-//!   produces the plaintext that a later phase hands to
-//!   [`crate::crypto::encrypt_aes_gcm_scrypt`] and [`crate::stego`];
-//!   [`deserialize`] consumes the plaintext recovered from the reverse
-//!   path. Nothing in this module writes vault bytes to disk.
-//! - **No UI, no CLI, no FFI.** Pure Rust data/logic only.
+//! - **No new cryptography, image format, or disk I/O.** [`serialize`]
+//!   produces the plaintext that [`embed_vault`] hands to
+//!   [`crate::crypto::encrypt_aes_gcm_scrypt`] and [`crate::stego`]
+//!   unchanged; [`open_vault`] / [`deserialize`] consume the plaintext
+//!   recovered from the reverse path. Nothing in this module writes
+//!   vault bytes (plaintext or encrypted) to disk — [`embed_vault`] and
+//!   [`open_vault`] work entirely on in-memory PNG byte buffers; a later
+//!   phase decides whether/how to persist them.
+//! - **No UI, no CLI, no FFI, no vault-image replacement/backup logic.**
+//!   Pure Rust data/logic only.
 //!
 //! ## Memory handling
 //! `password` and `notes` are stored in [`zeroize::Zeroizing`] buffers on
@@ -38,13 +42,17 @@
 mod codec;
 mod credential;
 mod errors;
+mod image;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod image_tests;
 
 pub use codec::{deserialize, serialize, VAULT_MAGIC, VAULT_VERSION};
 pub use credential::{Credential, CredentialSummary, CredentialUpdate};
 pub use errors::VaultError;
+pub use image::{embed_vault, open_vault, VaultImageError};
 pub use store::Vault;
 
 /// Maximum number of credentials a vault will hold, or accept while
