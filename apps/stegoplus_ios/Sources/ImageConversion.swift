@@ -37,9 +37,12 @@ enum ImageConversion {
     /// stays upright once it becomes a PNG (PNG has no reliable orientation
     /// tag). Metadata (GPS, camera info) is not copied to the output.
     ///
+    /// `maxPixelSize` (longest side) downscales large photos; `nil` keeps
+    /// the full size (the Hide workflow).
+    ///
     /// Only call this on *cover* images. Never pass an encrypted stego PNG
     /// through here: re-encoding would destroy the hidden data.
-    static func makePNGCover(from data: Data) throws -> Cover {
+    static func makePNGCover(from data: Data, maxPixelSize: Int? = nil) throws -> Cover {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -52,7 +55,7 @@ enum ImageConversion {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+            kCGImageSourceThumbnailMaxPixelSize: min(max(w, h), maxPixelSize ?? max(w, h)),
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)

@@ -50,6 +50,11 @@ struct RevealView: View {
                 }
             }
             .navigationTitle("Reveal")
+            // Clear the passphrase and the revealed message when leaving the app.
+            .privacyCover(onBackground: {
+                passphrase = ""
+                revealed = nil
+            })
             // Only PNG, and only through Files: the bytes arrive exactly as
             // stored, with no Photos or UIImage conversion in between.
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.png]) { result in

@@ -2,6 +2,14 @@
 
 A minimal SwiftUI iPhone app on top of the Rust StegoPlus core.
 
+- **Library (password vault):** a photo grid of *vault photos*. Each one is an
+  ordinary-looking PNG whose hidden, encrypted payload is a credential vault.
+  Create one from a picture (with a generated six-word diceware master
+  passphrase, or your own), or import one from Files. Tap a photo and enter
+  its master passphrase to see a searchable list of credentials. Add items
+  with a generated 28-character password, edit, delete, and reveal or copy a
+  password on request. Every change is saved at once through the Rust
+  persistence layer. Lock, or leaving the app, wipes the unlocked session.
 - **Hide:** pick a photo from Photos or Files → it is converted to PNG →
   enter a message and passphrase → the Rust engine encrypts and embeds the
   message → save the PNG in Files (for example *On My iPhone*).
@@ -23,7 +31,15 @@ apps/stegoplus_ios/
   project.yml                    XcodeGen spec → StegoPlus.xcodeproj (generated, git-ignored)
   scripts/build-rust-ios.sh      builds libstegoplus_core.a for iOS
   Sources/
-    StegoPlusApp.swift           @main app, tab bar, Files read helper
+    StegoPlusApp.swift           @main app, tab bar, background lock, Files read helper
+    LibraryView.swift            vault photo grid, import, unlock sheet
+    NewVaultView.swift           new vault photo: cover + diceware/own master passphrase
+    VaultView.swift              credential list/search, detail (reveal/copy), editor
+    VaultModel.swift             AppState (lock all) and per-vault UI state
+    VaultSession.swift           actor owning one native vault session handle
+    VaultCore.swift              Swift wrapper over the vault C API (the only vault pointer code)
+    VaultStorage.swift           app-private vault storage, file protection, thumbnails
+    PrivacyCover.swift           app-switcher cover, background clearing, clipboard helper
     HideView.swift               Hide workflow
     RevealView.swift             Reveal workflow
     StegoCore.swift              Swift wrapper over the C ABI (pointers, codes, stgplus_free)
@@ -38,7 +54,8 @@ apps/stegoplus_ios/
    - `target/aarch64-apple-ios-sim/release/libstegoplus_core.a`
      (Apple-silicon Simulator; skipped with `--device-only`)
 
-   The script fails if any of the three `_stgplus_*` symbols is missing.
+   The script fails if any expected `_stgplus_*` symbol (stego, generator
+   and vault functions) is missing.
 2. `project.yml` (XcodeGen) links that library directly, choosing the right
    one per SDK via `OTHER_LDFLAGS[sdk=…]`. It also adds
    `crates/stegoplus_core/include` to `SWIFT_INCLUDE_PATHS`, so Swift can
@@ -63,6 +80,39 @@ apps/stegoplus_ios/
   to the pixels, and metadata (including GPS) is dropped.
 - Sending the PNG through Messages, Mail, social apps or the Photos library can
   recompress it and destroy the payload. Share it as a file.
+
+## Password vault: how it is protected
+
+- **All security logic is in Rust.** Swift never generates passwords, never
+  encrypts, and never writes vault files. It calls `stgplus_generate_*` and
+  the `stgplus_vault_*` session API (see `stegoplus.h`).
+- **Storage.** Vault photos live in `Application Support/Photos/` inside the
+  app container, not in `Documents/`, so they do not appear in the Files app.
+  The directory and files get `FileProtectionType.complete`. Only encrypted
+  PNGs, their encrypted `.bak` (previous version), quarantine copies of
+  unreadable images, empty lock files and short-lived encrypted temp files
+  are written. Plaintext is never written anywhere.
+- **Session.** Unlocking passes the master passphrase to Rust once. Rust keeps
+  it, with the decrypted credentials, in a session behind an opaque handle,
+  because every save needs it. Swift drops its copy at once. Lock (button,
+  or the app going to the background) closes the session, which zeroes the
+  passphrase, passwords and notes in Rust, and closes every vault screen.
+- **What Swift shows.** Lists and search use summaries (service, username,
+  website) only. A password or the notes are fetched only when you tap Show,
+  Copy or Edit, and are forgotten when the screen closes. When editing, the
+  current password is never prefilled.
+- **Saving and conflicts.** Each add, edit or delete is saved at once with
+  the Rust stale-write protection. If the photo was changed by another save
+  since you opened it, nothing is written and you can discard your change
+  and reload; it is never overwritten. If the latest photo cannot be read
+  but the backup can, the vault opens read-only from the backup and offers
+  "Restore This Version".
+- **Clipboard.** Copy puts the password on this device's clipboard only (no
+  Universal Clipboard) with a 60-second expiration. iOS does not guarantee
+  that no other app or keyboard read it before it expires, and it cannot be
+  securely erased.
+- **App switcher.** An opaque cover is shown whenever the app is not active,
+  so the snapshot iOS takes does not show credentials.
 
 ## Unsigned build on Codemagic (no Mac needed)
 
@@ -210,6 +260,11 @@ Nothing below has been checked, because no Mac has run it yet:
   selected Xcode.
 - Signing, installation, iPhone Files and Photos behaviour, and performance
   on an iPhone 13.
+- All Phase 3D Swift code (vault UI, `VaultCore` pointer handling, actor use
+  under Swift 5 mode). It was reviewed by reading, not compiled.
+- File protection classes on vault files created by the Rust core, the
+  app-switcher privacy cover, clipboard expiration, and background locking.
+  These need a real device.
 
 Verified on Linux only:
 

@@ -74,6 +74,11 @@ struct HideView: View {
                 }
             }
             .navigationTitle("Hide")
+            // Clear the passphrases when leaving the app (the message is kept).
+            .privacyCover(onBackground: {
+                passphrase = ""
+                confirmPassphrase = ""
+            })
             .onChange(of: photoItem) { item in
                 guard let item else { return }
                 loadFromPhotos(item)
