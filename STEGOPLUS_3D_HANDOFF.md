@@ -10,7 +10,8 @@
 |---|---|
 | `e0e3ee1` | Phase 3D-1: C interface for the vault and the generators, with 9 FFI tests |
 | `8427ba7` | Phase 3D-2: SwiftUI password vault (Library tab, unlock, list/search, detail, editor) |
-| *(this commit)* | Phase 3D-3: review fix (minimum vault cover size) and this handoff |
+| `c2202dc` | Phase 3D-3: review fix (minimum vault cover size) and this handoff |
+| *(next commit)* | Acceptance corrections D1, S1, S2 (see below) |
 
 ## What was built
 
@@ -118,7 +119,7 @@ Fixed during the 3D-3 review:
 Remaining concerns:
 1. **Swift strings can't be wiped.** Text fields, `CredentialInput`, and a revealed password or notes are Swift `String`s (needed for SwiftUI and `UIPasteboard`). Byte copies passed to Rust are wiped with `memset_s`, but the `String`s live until ARC frees them. This is mitigated by fetching secrets only on demand and clearing views on disappear, lock and background.
 2. **Clipboard:** copies are device-only with a 60 s expiration. iOS doesn't guarantee that another app or keyboard didn't read the value first, and it can't be securely erased. The app says so after each copy.
-3. **Leaving the app locks the vault,** which also discards a change whose save just failed (the banner state). Every successful change has already been saved by then.
+3. **Leaving the app locks the vault,** which also discards an unsaved add or a change whose save failed. This is by design (no background saving); the editor and the banner warn about it beforehand, and such passwords cannot be copied, so none can be used elsewhere before it is saved.
 4. **Concurrent close:** `stgplus_vault_close` doesn't wait for a call already running on another thread. A save in progress finishes after the lock, and that session is wiped when it ends. Swift serializes calls per session through the actor, so this only matters for other callers.
 5. **Carried over from 3C:**
    - the detectable cleartext stego header (M2)
@@ -185,6 +186,20 @@ Use synthetic credentials and a throwaway master passphrase only.
 
 **Offline**
 - [ ] Airplane mode: everything above still works.
+
+## Acceptance corrections (after the independent review)
+
+- **D1, save first:** `VaultModel` tracks `unsavedIDs`, the items added or given a new password in memory since the last successful save. In the detail view, Copy Password is disabled for those items and re-checked after the secret is fetched; an orange "Not saved yet" warning is shown. The editor shows a password only in a `SecureField` (iOS blocks copying from it) or a read-only, non-selectable preview, so a generated password cannot be copied before it is saved. "Saved …" notices appear only after `stgplus_vault_save` succeeds. A failed save keeps the item in memory with Retry/Discard. The editor footer and the banner warn that leaving the app discards unsaved changes; no background execution is used.
+- **S1, controlled clipboard:** `.textSelection` is removed from the revealed password, the notes and the generated master passphrase. The Copy Password button (device-only, 60 s expiry, with an honest caveat) is the only way to copy a secret. Username and website stay selectable (not secret). Reveal's hidden-message text is unchanged.
+- **S2, state clearing:** the detail and editor screens clear their own values when the app goes to the background (the editor also closes), independently of the parent vault screen being dismissed. `VaultModel.isLocked` is now published, and the vault, detail and editor screens render only a "Locked" placeholder once locked, so no content can reappear even if a presentation is not dismissed. Returning to the app always requires unlocking again (the session is closed in Rust).
+- No Rust changes. Not compiled.
+
+Checklist additions:
+- [ ] Add an item: with Show on, the generated password cannot be selected or copied in the editor (no Copy in the edit menu).
+- [ ] Revealed password and notes cannot be selected (long press shows no menu); Copy Password works.
+- [ ] Make a save fail (for example, a nearly full small cover): the item shows "Not saved yet", Copy Password is disabled; Try Saving Again succeeds after removing the large entry, then Copy is enabled.
+- [ ] Open the editor with a generated password, go Home, return: the vault is locked, and after unlocking the unsaved item is not there and no field reappears.
+- [ ] A saved item is still present after Lock and unlock.
 
 ## Recommended next actions
 

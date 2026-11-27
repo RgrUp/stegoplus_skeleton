@@ -60,9 +60,17 @@ final class VaultModel: ObservableObject, Identifiable {
     @Published private(set) var fromBackup: Bool
     /// The last save failed; in-memory changes are not on disk yet.
     @Published private(set) var hasUnsavedChanges = false
+    /// Items added, or given a new password, in memory since the last
+    /// successful save. Their passwords must not be copied: they are not in
+    /// the vault file yet and would be lost on lock.
+    @Published private(set) var unsavedIDs: Set<UInt64> = []
+    /// Short confirmation shown only after a save has succeeded.
+    @Published var notice: String?
     @Published private(set) var busy = false
     @Published var alert: VaultAlert?
-    private(set) var isLocked = false
+    /// Set by `lock()`. Views showing vault content render nothing once this
+    /// is true, so nothing reappears even if a screen is not dismissed.
+    @Published private(set) var isLocked = false
 
     init(session: VaultSession, fromBackup: Bool) {
         self.session = session
@@ -73,6 +81,11 @@ final class VaultModel: ObservableObject, Identifiable {
 
     func summary(_ id: UInt64) -> CredentialSummary? {
         all.first { $0.id == id }
+    }
+
+    /// True if this item has changes that are not saved to the vault file.
+    func isUnsaved(_ id: UInt64) -> Bool {
+        unsavedIDs.contains(id)
     }
 
     // MARK: Reading
@@ -110,17 +123,28 @@ final class VaultModel: ObservableObject, Identifiable {
     /// that is reported separately and can be retried).
     @discardableResult
     func add(_ input: CredentialInput) async -> Bool {
-        await change { _ = try await $0.add(input) }
+        let name = input.service
+        return await change(savedNotice: "Saved “\(name)”. Its password can now be copied.") {
+            try await $0.add(input)
+        }
     }
 
     @discardableResult
     func update(_ id: UInt64, mask: UInt32, _ input: CredentialInput) async -> Bool {
-        await change { try await $0.update(id, mask: mask, input) }
+        await change(savedNotice: "Changes saved.") {
+            try await $0.update(id, mask: mask, input)
+            // Only a new password blocks Copy; the saved one is still valid
+            // if just the name, username, website or notes changed.
+            return mask & VaultField.password != 0 ? id : nil
+        }
     }
 
     @discardableResult
     func delete(_ id: UInt64) async -> Bool {
-        await change { try await $0.delete(id) }
+        await change(savedNotice: "Item deleted.") {
+            try await $0.delete(id)
+            return nil
+        }
     }
 
     func retrySave() async {
@@ -128,7 +152,7 @@ final class VaultModel: ObservableObject, Identifiable {
         defer { busy = false }
         do {
             try await session.save()
-            hasUnsavedChanges = false
+            markSaved("Saved.")
         } catch {
             show(error, saving: true)
         }
@@ -142,6 +166,7 @@ final class VaultModel: ObservableObject, Identifiable {
         do {
             fromBackup = try await session.reload()
             hasUnsavedChanges = false
+            unsavedIDs = []
         } catch {
             show(error)
         }
@@ -172,17 +197,27 @@ final class VaultModel: ObservableObject, Identifiable {
         visible = []
         query = ""
         alert = nil
+        notice = nil
+        unsavedIDs = []
+        hasUnsavedChanges = false
         let session = self.session
         Task.detached { await session.close() }
     }
 
     // MARK: - Private
 
-    private func change(_ mutation: @escaping (VaultSession) async throws -> Void) async -> Bool {
+    /// Applies `mutation` (which returns the id it added or changed, if
+    /// any) in memory, then saves. The id counts as unsaved, and its password
+    /// cannot be copied, until a save succeeds. Returns true if the change
+    /// was applied, even if saving then failed (reported separately, retry
+    /// with `retrySave()`).
+    private func change(savedNotice: String,
+                        _ mutation: @escaping (VaultSession) async throws -> UInt64?) async -> Bool {
         guard canEdit, begin() else { return false }
         defer { busy = false }
+        notice = nil
         do {
-            try await mutation(session)
+            if let id = try await mutation(session) { unsavedIDs.insert(id) }
         } catch {
             show(error)
             await refresh()
@@ -190,13 +225,21 @@ final class VaultModel: ObservableObject, Identifiable {
         }
         do {
             try await session.save()
-            hasUnsavedChanges = false
+            markSaved(savedNotice)
         } catch {
             hasUnsavedChanges = true
             show(error, saving: true)
         }
         await refresh()
         return true
+    }
+
+    /// Called only after `session.save()` returned successfully.
+    private func markSaved(_ message: String) {
+        guard !isLocked else { return }
+        hasUnsavedChanges = false
+        unsavedIDs = []
+        notice = message
     }
 
     private func begin() -> Bool {

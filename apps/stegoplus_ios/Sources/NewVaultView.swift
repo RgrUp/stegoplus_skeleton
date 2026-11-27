@@ -58,9 +58,9 @@ struct NewVaultView: View {
                 Section {
                     Button(generated ? "Generate Another" : "Generate 6-Word Passphrase", action: generate)
                     if generated {
+                        // Not selectable: write it down; it is never put on the clipboard.
                         Text(passphrase)
                             .font(.system(.title3, design: .monospaced))
-                            .textSelection(.enabled)
                         Toggle("I have written this passphrase down", isOn: $wroteItDown)
                         Button("Type My Own Instead") { clearPassphrase() }
                     } else {

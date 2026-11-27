@@ -11,8 +11,23 @@ struct VaultView: View {
     @State private var pendingDelete: CredentialSummary?
 
     var body: some View {
+        if model.isLocked {
+            // Shown only if this screen outlives the lock (it is normally
+            // dismissed at once). No vault content is rendered.
+            LockedPlaceholder()
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         NavigationStack {
             List {
+                if let notice = model.notice {
+                    Section {
+                        Label(notice, systemImage: "checkmark.circle")
+                    }
+                }
                 if model.fromBackup {
                     Section {
                         Label("The latest version of this vault photo could not be read. You are viewing the previous saved version, read-only.",
@@ -22,7 +37,8 @@ struct VaultView: View {
                 }
                 if model.hasUnsavedChanges {
                     Section {
-                        Label("Your last change is not saved.", systemImage: "exclamationmark.circle")
+                        Label("Your last change is not saved. Its password cannot be copied until it is saved, and leaving StegoPlus discards it.",
+                              systemImage: "exclamationmark.circle")
                         Button("Try Saving Again") { Task { await model.retrySave() } }
                         Button("Discard Unsaved Changes", role: .destructive) { Task { await model.discardChanges() } }
                     }
@@ -90,8 +106,29 @@ struct VaultView: View {
             }
             .vaultAlert(model)
             .task { await model.refresh() }
+            .task(id: model.notice) {
+                // Hide the save confirmation after a few seconds.
+                guard model.notice != nil else { return }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if !Task.isCancelled { model.notice = nil }
+            }
         }
         .privacyCover()
+    }
+}
+
+/// Neutral placeholder for a vault screen that is still visible after the
+/// vault was locked.
+struct LockedPlaceholder: View {
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock")
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+            Text("Locked")
+                .font(.headline)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -111,7 +148,9 @@ struct CredentialDetailView: View {
 
     var body: some View {
         Group {
-            if let item = model.summary(id) {
+            if model.isLocked {
+                LockedPlaceholder()
+            } else if let item = model.summary(id) {
                 form(item)
             } else {
                 Text("This item no longer exists.").foregroundStyle(.secondary)
@@ -119,6 +158,9 @@ struct CredentialDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear(perform: forgetSecrets)
+        // Clear revealed values when leaving the app, without relying on
+        // the vault screen being dismissed.
+        .privacyCover(onBackground: forgetSecrets)
     }
 
     private func form(_ item: CredentialSummary) -> some View {
@@ -138,9 +180,15 @@ struct CredentialDetailView: View {
             }
 
             Section {
+                // Not selectable: the only way to copy is the Copy button,
+                // which uses the device-only, expiring clipboard.
                 Text(shownPassword ?? "••••••••••••")
                     .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
+                if model.isUnsaved(id) {
+                    Label("Not saved yet. Do not use this password anywhere until it is saved.",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
                 Button(shownPassword == nil ? "Show Password" : "Hide Password") {
                     if shownPassword == nil {
                         Task { shownPassword = await model.secret(VaultField.password, of: id) }
@@ -150,25 +198,32 @@ struct CredentialDetailView: View {
                 }
                 Button("Copy Password") {
                     Task {
-                        if let value = await model.secret(VaultField.password, of: id) {
-                            SecretClipboard.copy(value)
-                            copiedNotice = true
-                        }
+                        // Re-checked after the await: never copy a password
+                        // that is not in the saved vault file.
+                        guard !model.isUnsaved(id),
+                              let value = await model.secret(VaultField.password, of: id),
+                              !model.isUnsaved(id), !model.isLocked
+                        else { return }
+                        SecretClipboard.copy(value)
+                        copiedNotice = true
                     }
                 }
+                .disabled(model.isUnsaved(id) || model.isLocked)
             } header: {
                 Text("Password")
             } footer: {
-                if copiedNotice {
-                    Text("Copied for \(Int(SecretClipboard.lifetime)) seconds, this device only. iOS then removes it, but cannot guarantee that no other app or keyboard read it meanwhile.")
+                if model.isUnsaved(id) {
+                    Text("Copy is available once this item has been saved.")
+                } else if copiedNotice {
+                    Text("Copied to this device's clipboard only. iOS is asked to remove it after about \(Int(SecretClipboard.lifetime)) seconds, but another app or keyboard may read it before then, and it cannot be securely erased.")
                 }
             }
 
             Section("Notes") {
                 if let notes = shownNotes {
+                    // Not selectable, like the password.
                     Text(notes.isEmpty ? "No notes" : notes)
-                        .foregroundStyle(notes.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
+                        .foregroundStyle(notes.isEmpty ? Color.secondary : Color.primary)
                     Button("Hide Notes") { shownNotes = nil }
                 } else {
                     Button("Show Notes") {
@@ -237,6 +292,24 @@ struct CredentialEditorView: View {
     private var isAdding: Bool { editing == nil }
 
     var body: some View {
+        Group {
+            if model.isLocked {
+                LockedPlaceholder()
+            } else {
+                editor
+            }
+        }
+        .interactiveDismissDisabled(saving)
+        // Leaving the app locks the vault: discard everything typed here
+        // (warned in the footer) and close, without relying on the parent
+        // screen being dismissed.
+        .privacyCover(onBackground: {
+            clearFields()
+            dismiss()
+        })
+    }
+
+    private var editor: some View {
         NavigationStack {
             Form {
                 Section("Account") {
@@ -250,24 +323,25 @@ struct CredentialEditorView: View {
                 .autocorrectionDisabled()
 
                 Section {
-                    Group {
-                        if showPassword {
-                            TextField(isAdding ? "Password" : "Unchanged", text: $password)
-                                .font(.system(.body, design: .monospaced))
-                        } else {
-                            SecureField(isAdding ? "Password" : "Unchanged", text: $password)
-                        }
+                    // A secure field: iOS does not allow copying from it. The
+                    // password can be copied only after it is saved.
+                    SecureField(isAdding ? "Password" : "Unchanged", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if showPassword && !password.isEmpty {
+                        // Read-only, non-selectable preview.
+                        Text(password)
+                            .font(.system(.body, design: .monospaced))
                     }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
                     Toggle("Show password", isOn: $showPassword)
                     Button(isAdding ? "Generate Another" : "Generate New Password", action: generate)
                 } header: {
                     Text("Password")
                 } footer: {
-                    Text(isAdding
-                         ? "A new 28-character password was generated for you."
-                         : "Leave empty to keep the current password.")
+                    Text((isAdding
+                          ? "A new 28-character password was generated for you. "
+                          : "Leave empty to keep the current password. ")
+                         + "Nothing is stored until you tap Save. Do not use a new password anywhere until it has been saved; you can copy it from the item afterwards. Leaving StegoPlus before saving discards it.")
                 }
 
                 Section("Notes") {
@@ -291,8 +365,6 @@ struct CredentialEditorView: View {
             .onDisappear(perform: clearFields)
             .vaultAlert(model)
         }
-        .interactiveDismissDisabled(saving)
-        .privacyCover()
     }
 
     private var canSave: Bool {
@@ -360,9 +432,13 @@ struct CredentialEditorView: View {
     }
 
     private func clearFields() {
+        service = ""
+        username = ""
+        website = ""
         password = ""
         notes = ""
         originalNotes = ""
+        showPassword = false
     }
 }
 

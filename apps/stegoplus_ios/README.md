@@ -99,8 +99,16 @@ apps/stegoplus_ios/
   passphrase, passwords and notes in Rust, and closes every vault screen.
 - **What Swift shows.** Lists and search use summaries (service, username,
   website) only. A password or the notes are fetched only when you tap Show,
-  Copy or Edit, and are forgotten when the screen closes. When editing, the
-  current password is never prefilled.
+  Copy or Edit, and are forgotten when the screen closes or the app goes to
+  the background. When editing, the current password is never prefilled.
+  Secrets are never selectable text: the only way to copy a password is the
+  Copy button.
+- **Save first.** A new or changed password can be copied only after the
+  vault photo has been saved successfully. The editor shows passwords only
+  in a secure field (iOS blocks copying from it) or a read-only preview. If a
+  save fails, the item stays in memory and is marked "Not saved yet", with
+  Copy disabled, until a retry succeeds. Leaving the app discards anything
+  unsaved, as the editor and the banner warn.
 - **Saving and conflicts.** Each add, edit or delete is saved at once with
   the Rust stale-write protection. If the photo was changed by another save
   since you opened it, nothing is written and you can discard your change
