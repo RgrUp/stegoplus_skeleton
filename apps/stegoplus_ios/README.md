@@ -70,7 +70,9 @@ apps/stegoplus_ios/
 *StegoPlus iOS unsigned build*). It:
 
 1. prints the Xcode, SDK and macOS versions;
-2. installs Rust stable with rustup and adds `aarch64-apple-ios`;
+2. installs the pinned Rust toolchain (`1.89.0`) with rustup, adds
+   `aarch64-apple-ios`, logs `rustc`/`cargo` versions, and fails if any other
+   toolchain answers;
 3. runs `scripts/build-rust-ios.sh --device-only` (`cargo build --locked`);
 4. installs XcodeGen (Homebrew) and runs `xcodegen generate`;
 5. runs `xcodebuild … -sdk iphoneos CODE_SIGNING_ALLOWED=NO build` (Release);
@@ -88,6 +90,7 @@ Settings:
 |---|---|
 | Machine | `mac_mini_m2` (the only macOS machine on the free plan; 500 min/month) |
 | Xcode | `26.6` (Codemagic's current default image) |
+| Rust | `1.89.0`, pinned by `RUSTUP_TOOLCHAIN` in the workflow `vars` (see below) |
 | Timeout | 60 min (free-plan maximum is 120) |
 | Triggers | none: no `triggering` section, so push, PR and tag events never start a build |
 | Signing | none: no certificates, profiles, or Apple account involved |
@@ -102,10 +105,26 @@ Settings:
    reads the file from the branch you build).
 3. Check that the app's **Scheduled builds** settings have no schedule. That
    is the one way builds can start without a `triggering` section.
-4. Click **Start new build**, select branch `master` and workflow
+4. Click **Start new build**, select the branch you pushed (for example
+   `master`) and workflow
    **StegoPlus iOS unsigned build**, then **Start new build**.
 5. When it finishes, open **Artifacts**. Start with `04-xcodebuild.log` if the
    build failed, or `05-app-inspect.log` if it succeeded.
+
+### Rust toolchain
+
+`stegoplus_core` needs Rust **1.89 or newer** (`File::try_lock`, used by vault
+persistence locking). `crates/stegoplus_core/Cargo.toml` declares
+`rust-version = "1.89"`, so an older compiler stops with a clear error.
+
+The workflow pins the exact toolchain with `RUSTUP_TOOLCHAIN: "1.89.0"` in
+`environment.vars`. Codemagic exports it to every step, and rustup gives it
+priority over any default or preinstalled toolchain, so the plain `cargo` and
+`rustc` calls in `scripts/build-rust-ios.sh` use it without changes. The
+install step always runs `rustup toolchain install 1.89.0` (installing rustup
+first only if missing) and checks `rustc --version`. Versions are logged in
+`01-rust-toolchain.log` and at the top of `02-rust-build.log`. To move to a
+newer Rust, change that one variable.
 
 Expected cost: a few minutes for the Rust build (zstd, image, aes-gcm, scrypt
 from source) plus a few minutes for Xcode, out of the 500 free M2 minutes.
@@ -115,7 +134,8 @@ from source) plus a few minutes for Xcode, out of the 500 free M2 minutes.
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # once
 brew install xcodegen                                             # once
-apps/stegoplus_ios/scripts/build-rust-ios.sh       # device + simulator libs
+rustup toolchain install 1.89.0 --target aarch64-apple-ios,aarch64-apple-ios-sim  # once
+RUSTUP_TOOLCHAIN=1.89.0 apps/stegoplus_ios/scripts/build-rust-ios.sh  # device + simulator libs
 cd apps/stegoplus_ios && xcodegen generate && open StegoPlus.xcodeproj
 ```
 
@@ -166,6 +186,8 @@ per 7 days.
 | Undefined system symbols (e.g. `_SecRandomCopyBytes`, `_iconv…`) | Compare with the `native-static-libs` line in `02-rust-build.log` and add the missing library to `project.yml`. |
 | "built for newer iOS version" linker warnings | `IPHONEOS_DEPLOYMENT_TARGET` for Rust differs from the app's deployment target. |
 | `cargo build --locked` fails | `Cargo.lock` is out of date; update and commit it. |
+| `rustc 1.xx.0 is not supported by the following package: stegoplus_core … requires rustc 1.89` or `use of unstable library feature file_lock` | An older toolchain is in use. Check `01-rust-toolchain.log`; `RUSTUP_TOOLCHAIN` must be set in the workflow `vars`. |
+| `error: expected rustc 1.89.0, got: …` | Something on `PATH` other than rustup's proxies answered `rustc`. Check `01-rust-toolchain.log`. |
 | `brew install xcodegen` slow or failing | Homebrew network issue; rerun, or pin a XcodeGen release download. |
 | Simulator build fails on an Intel Mac | Only `aarch64-apple-ios-sim` is built. Add `x86_64-apple-ios`, or use the device. |
 
@@ -174,8 +196,9 @@ per 7 days.
 Nothing below has been checked, because no Mac has run it yet:
 
 - The Codemagic workflow end to end. This includes whether Codemagic accepts
-  `xcode: "26.6"`, the rustup install on the builder, `brew install xcodegen`,
-  and whether artifacts are collected after a failed step.
+  `xcode: "26.6"`, the rustup install and pinned `1.89.0` toolchain on the
+  builder, `brew install xcodegen`, and whether artifacts are collected after
+  a failed step.
 - Cross-compiling the Rust core for `aarch64-apple-ios`. This includes
   `zstd-sys`, which compiles C with Xcode's clang, and the exact
   `native-static-libs` list.

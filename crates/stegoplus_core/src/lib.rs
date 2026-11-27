@@ -5,8 +5,10 @@ pub mod stego;
 pub mod errors;
 /// Secure password and diceware-passphrase generators.
 pub mod generators;
-/// In-memory credential vault: data model, CRUD, and versioned
-/// plaintext (de)serialization (no encryption or image embedding yet).
+/// In-memory credential vault: data model, CRUD, versioned plaintext
+/// (de)serialization, and an in-memory bridge to the existing encrypted
+/// PNG pipeline (`embed_vault`/`open_vault`), and safe file persistence of
+/// the encrypted vault image (`create_vault_file`/`save_vault_file`/...).
 pub mod vault;
 /// C-compatible FFI bridge (`stgplus_*` symbols).
 pub mod ffi;
@@ -17,7 +19,11 @@ pub use generators::{
     generate_passphrase, generate_passphrase_default, generate_password,
     generate_password_default, GeneratorError, PassphraseOptions, PasswordOptions,
 };
-pub use vault::{Credential, CredentialSummary, CredentialUpdate, Vault, VaultError};
+pub use vault::{
+    create_vault_file, embed_vault, load_vault_file, load_vault_file_with_fallback, open_vault,
+    restore_vault_from_backup, save_vault_file, Credential, CredentialSummary, CredentialUpdate,
+    LoadedVault, PersistError, Vault, VaultError, VaultFingerprint, VaultImageError,
+};
 
 /*
  The stego module is exposed via `pub mod stego;` above.

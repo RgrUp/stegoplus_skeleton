@@ -23,6 +23,11 @@ workflows:
         IOS_DIR: apps/stegoplus_ios
         RUST_TARGET: aarch64-apple-ios
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        # Pinned Rust toolchain. stegoplus_core needs >= 1.89 (File::try_lock;
+        # see rust-version in crates/stegoplus_core/Cargo.toml). Exported to
+        # every step, so each rustup proxy (cargo, rustc, rustup target add)
+        # uses exactly this toolchain, whatever the machine's default is.
+        RUSTUP_TOOLCHAIN: "1.89.0"
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
@@ -42,22 +47,40 @@ workflows:
       - name: Install Rust toolchain
         script: |
           set -euo pipefail
+          # Install rustup itself only if missing, without a default toolchain:
+          # the pinned $RUSTUP_TOOLCHAIN is always installed explicitly below,
+          # even if this machine already has some other Rust.
           if ! command -v "$HOME/.cargo/bin/rustup" >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
           fi
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup target add "$RUST_TARGET"
-          { rustc --version; cargo --version; rustup target list --installed; } \
-            2>&1 | tee "$CM_BUILD_DIR/$IOS_DIR/build/logs/01-rust-toolchain.log"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
+          {
+            echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN"
+            rustup --version
+            rustc --version
+            cargo --version
+            rustup target list --installed
+          } 2>&1 | tee "$CM_BUILD_DIR/$IOS_DIR/build/logs/01-rust-toolchain.log"
+          # Fail early if anything other than the pinned toolchain answers.
+          case "$(rustc --version)" in
+            "rustc $RUSTUP_TOOLCHAIN "*) ;;
+            *) echo "error: expected rustc $RUSTUP_TOOLCHAIN, got: $(rustc --version)" >&2; exit 1 ;;
+          esac
 
       - name: Build Rust core for iOS (aarch64-apple-ios)
         script: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           cd "$CM_BUILD_DIR"
-          "$IOS_DIR/scripts/build-rust-ios.sh" --device-only 2>&1 \
-            | tee "$IOS_DIR/build/logs/02-rust-build.log"
+          # The script calls plain cargo/rustc; RUSTUP_TOOLCHAIN (workflow
+          # vars) makes those the pinned toolchain. Logged again here.
+          {
+            rustc --version
+            cargo --version
+            "$IOS_DIR/scripts/build-rust-ios.sh" --device-only
+          } 2>&1 | tee "$IOS_DIR/build/logs/02-rust-build.log"
 
       - name: Install XcodeGen and generate Xcode project
         script: |

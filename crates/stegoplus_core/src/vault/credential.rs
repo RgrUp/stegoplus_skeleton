@@ -49,23 +49,26 @@ impl Credential {
 
     /// Applies a partial update in place and refreshes `updated_at`.
     /// The credential's `id` never changes.
-    pub(crate) fn apply_update(&mut self, update: CredentialUpdate) -> Result<(), VaultError> {
-        if let Some(service) = update.service {
+    pub(crate) fn apply_update(&mut self, mut update: CredentialUpdate) -> Result<(), VaultError> {
+        // Fields are `take`n (moved, not copied) because `CredentialUpdate`
+        // wipes whatever it still holds when dropped, including when this
+        // function returns early with an error.
+        if let Some(service) = update.service.take() {
             if service.is_empty() {
                 return Err(VaultError::EmptyService);
             }
             self.service = service;
         }
-        if let Some(username) = update.username {
+        if let Some(username) = update.username.take() {
             self.username = username;
         }
-        if let Some(password) = update.password {
+        if let Some(password) = update.password.take() {
             self.password = Zeroizing::new(password);
         }
-        if let Some(url) = update.url {
+        if let Some(url) = update.url.take() {
             self.url = url;
         }
-        if let Some(notes) = update.notes {
+        if let Some(notes) = update.notes.take() {
             self.notes = notes.map(Zeroizing::new);
         }
         self.updated_at = now_unix();
@@ -204,6 +207,20 @@ impl CredentialUpdate {
     pub fn notes(mut self, value: Option<String>) -> Self {
         self.notes = Some(value);
         self
+    }
+}
+
+/// Wipes any password/notes still held when an update is dropped without
+/// being applied (e.g. rejected with [`VaultError::EmptyService`] or
+/// [`VaultError::NotFound`], or simply discarded by the caller). Clones are
+/// independent and are wiped when they drop.
+impl Drop for CredentialUpdate {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        if let Some(notes) = self.notes.as_mut() {
+            notes.zeroize();
+        }
     }
 }
 

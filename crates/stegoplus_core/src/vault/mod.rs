@@ -3,30 +3,48 @@
 //! `CREDENTIAL_VAULT_FORMAT_DESIGN.md`.
 //!
 //! ## What this module does *not* do
-//! - **No encryption, no PNG embedding, no disk I/O.** [`serialize`]
-//!   produces the plaintext that a later phase hands to
-//!   [`crate::crypto::encrypt_aes_gcm_scrypt`] and [`crate::stego`];
-//!   [`deserialize`] consumes the plaintext recovered from the reverse
-//!   path. Nothing in this module writes vault bytes to disk.
+//! - **No new cryptography, image format, or disk I/O.** [`serialize`]
+//!   produces the plaintext that [`embed_vault`] hands to
+//!   [`crate::crypto::encrypt_aes_gcm_scrypt`] and [`crate::stego`]
+//!   unchanged; [`open_vault`] / [`deserialize`] consume the plaintext
+//!   recovered from the reverse path. Nothing in this module writes
+//!   plaintext vault bytes to disk — [`embed_vault`] and [`open_vault`]
+//!   work entirely on in-memory PNG byte buffers. The `persist` functions
+//!   ([`create_vault_file`], [`save_vault_file`], [`load_vault_file`],
+//!   [`restore_vault_from_backup`], ...) write only the resulting
+//!   *encrypted* PNG, via verified temp files, atomic rename, a
+//!   one-generation encrypted backup, an exclusive lock, and fingerprint
+//!   (optimistic concurrency) checks.
 //! - **No UI, no CLI, no FFI.** Pure Rust data/logic only.
 //!
 //! ## Memory handling
 //! `password` and `notes` are stored in [`zeroize::Zeroizing`] buffers on
 //! [`Credential`], so the backing allocation is overwritten when a field
 //! is replaced ([`CredentialUpdate`]) or the credential is dropped
-//! (including [`Vault::delete_credential`]'s removal). This is real but
-//! partial protection — it does **not** cover:
+//! (including [`Vault::delete_credential`]'s removal). Additionally:
+//! - [`serialize`] sizes its output exactly and writes it into a single
+//!   allocation (no reallocation leaves partial plaintext copies behind);
+//!   [`embed_vault`] holds that buffer in `Zeroizing`.
+//! - [`deserialize`] holds every decoded field in `Zeroizing` until the
+//!   entry is complete and validates UTF-8 without copying, so failures
+//!   partway through an entry wipe what was already decoded.
+//! - [`CredentialUpdate`] wipes its password/notes when dropped unapplied
+//!   (e.g. after an error).
+//! - The stego layer no longer copies the plaintext before encryption and
+//!   holds decrypted/decompressed buffers in `Zeroizing`.
+//!
+//! This is best-effort, partial protection. It does **not** cover:
+//! - `service`, `username` and `url`, which are plain `String`s by design.
 //! - The `String`s a caller passes into [`Vault::add_credential`] or
 //!   builds a [`CredentialUpdate`] from; ownership moves in, but whatever
 //!   produced that `String` may have left copies behind (e.g. earlier
 //!   buffers, or a value cloned before the call).
-//! - [`serialize`]'s output `Vec<u8>` — it is, by design, the plaintext
-//!   about to be encrypted, so it necessarily holds every secret in the
-//!   clear; nothing in this phase zeroizes it, since the encrypting layer
-//!   (not yet implemented) is what should own that buffer's lifetime.
-//! - [`deserialize`]'s intermediate `String`s, built via
-//!   `String::from_utf8` from the input slice, before they're wrapped
-//!   into `Zeroizing` inside [`Credential::from_parts`].
+//! - [`serialize`]'s returned `Vec<u8>` when called directly: the caller
+//!   owns it and must wipe it.
+//! - Copies made inside dependencies: zstd's internal (de)compression
+//!   buffers, AES-GCM/scrypt internals, and the image codec.
+//! - Compiler-introduced copies (moves, spills to the stack/registers),
+//!   swap/hibernation, and core dumps.
 //! - [`Credential::password`]/[`Credential::notes`] return plain `&str`;
 //!   anything the caller does with that borrow (clone it, print it) is
 //!   outside this module's control.
@@ -38,13 +56,26 @@
 mod codec;
 mod credential;
 mod errors;
+mod image;
+mod persist;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod image_tests;
+#[cfg(test)]
+mod persist_tests;
 
 pub use codec::{deserialize, serialize, VAULT_MAGIC, VAULT_VERSION};
 pub use credential::{Credential, CredentialSummary, CredentialUpdate};
 pub use errors::VaultError;
+pub use image::{embed_vault, open_vault, VaultImageError, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS};
+pub use persist::{
+    backup_path_for, cleanup_stale_temp_files, create_vault_file, load_vault_file,
+    load_vault_file_with_fallback, lock_path_for, restore_vault_from_backup, save_vault_file,
+    Durability, LoadSource, LoadedVault, PersistError, RestoreReport, SaveReport, VaultFingerprint,
+    MAX_VAULT_IMAGE_BYTES,
+};
 pub use store::Vault;
 
 /// Maximum number of credentials a vault will hold, or accept while

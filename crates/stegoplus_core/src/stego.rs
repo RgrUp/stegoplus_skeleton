@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::header::{Header, MAGIC, Flags, Cipher};
 use crate::crypto; // your encrypt/decrypt functions
 use zstd::stream::encode_all;
+use zeroize::Zeroizing;
 use std::fs;
 
 macro_rules! dprintln {
@@ -238,17 +239,22 @@ fn embed_payload_into_rgba8(
     passphrase: &[u8],
     compress_level: i32, // 0 = off, else 0..=21 zstd
 ) -> Result<()> {
-    // compress
-    let (flags, payload_after_comp) = if compress_level > 0 {
-        let comp = encode_all(plaintext, compress_level as i32)
-            .context("zstd compress failed")?;
-        (Flags::COMPRESSED, comp)
+    // compress (optional). The uncompressed path borrows `plaintext`
+    // instead of copying it; a compressed copy is still plaintext-derived,
+    // so it lives in `Zeroizing` and is wiped on every return path.
+    let compressed: Option<Zeroizing<Vec<u8>>> = if compress_level > 0 {
+        Some(Zeroizing::new(
+            encode_all(plaintext, compress_level as i32).context("zstd compress failed")?,
+        ))
     } else {
-        (Flags::from_bits_truncate(0), plaintext.to_vec())
+        None
     };
+    let flags = if compressed.is_some() { Flags::COMPRESSED } else { Flags::from_bits_truncate(0) };
+    let payload_after_comp: &[u8] = compressed.as_deref().map(Vec::as_slice).unwrap_or(plaintext);
 
-    // encrypt
-    let enc = crypto::encrypt_aes_gcm_scrypt(&payload_after_comp, passphrase)
+    // encrypt (AES-GCM encrypts its own copy in place, so it holds
+    // ciphertext, not plaintext, by the time it is returned)
+    let enc = crypto::encrypt_aes_gcm_scrypt(payload_after_comp, passphrase)
         .context("encrypt failed")?;
 
     // build header
@@ -260,9 +266,15 @@ fn embed_payload_into_rgba8(
         nonce: enc.nonce,
         salt: enc.salt, // assuming your Encrypted carries salt used for KDF
         payload_len: enc.ciphertext_and_tag.len() as u64,
-        meta_crc32: crate::header::Header::crc32(&payload_after_comp), // optional integrity of plaintext (inside enc scope is better; ok for v1 demo)
+        // Both CRC fields are deliberately zero. The header is stored
+        // unencrypted, so a CRC of the (compressed) plaintext here would let
+        // anyone holding the image test plaintext guesses without the
+        // passphrase. No reader has ever validated these fields (integrity
+        // comes from the AES-GCM tag), so writing zero keeps the 14-byte v1
+        // layout and stays readable by old and new readers alike.
+        meta_crc32: 0,
         len: (enc.ciphertext_and_tag.len() as u32),
-        crc32: crate::header::Header::crc32(&payload_after_comp),
+        crc32: 0,
     };
 
     let header_bytes = header.to_bytes();
@@ -362,16 +374,23 @@ fn extract_payload_from_rgba8(
 
     // 3) Decrypt
     let encrypted = crate::crypto::Encrypted { nonce, salt, ciphertext_and_tag: ct };
-    let mut pt = crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
-        .context("decrypt failed (bad passphrase or corrupted data)")?;
+    // Decrypted plaintext is held in `Zeroizing` so that every early
+    // return (e.g. a failed decompression, which an attacker can force by
+    // flipping the unauthenticated compression flag) wipes it.
+    let mut pt = Zeroizing::new(
+        crate::crypto::decrypt_aes_gcm_scrypt(&encrypted, passphrase)
+            .context("decrypt failed (bad passphrase or corrupted data)")?,
+    );
 
-    // 4) Decompress if the compression flag is set
+    // 4) Decompress if the compression flag is set (the compressed
+    //    plaintext is wiped when `pt` is replaced)
     const FLAG_COMPRESSED: u8 = 0b0000_0010;
     if (header.flags & FLAG_COMPRESSED) != 0 {
-        pt = zstd::stream::decode_all(&*pt).context("zstd decompress failed")?;
+        pt = Zeroizing::new(zstd::stream::decode_all(&pt[..]).context("zstd decompress failed")?);
     }
 
-    Ok(pt)
+    // Hand the buffer to the caller without copying it.
+    Ok(std::mem::take(&mut *pt))
 }
 
 /* ---------------- Public API: hide / reveal ---------------- */
@@ -696,5 +715,66 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(!msg.contains("exceeds image capacity"), "boundary rejected: {msg}");
         assert!(msg.contains("decrypt failed"), "unexpected error: {msg}");
+    }
+
+    /* ---- Header checksum remediation (Phase 3C hardening) ---- */
+
+    /// Legacy image produced by the pre-fix writer (baseline 9a5af93):
+    /// header CRC = crc32(plaintext). Synthetic payload and passphrase.
+    const LEGACY_V1_MESSAGE_PNG: &[u8] = include_bytes!("../testdata/legacy_v1_message.png");
+    const LEGACY_PASS: &[u8] = b"legacy-fixture-passphrase";
+    const LEGACY_MESSAGE: &[u8] = b"legacy v1 synthetic message";
+
+    fn header_of(png: &[u8]) -> Header {
+        let rgba = image::load_from_memory(png).expect("decode").to_rgba8();
+        Header::from_bytes(&extract_bytes_from_rgba8(&rgba, 0, 14)).expect("header")
+    }
+
+    #[test]
+    fn new_images_store_zero_crc_in_header() {
+        let cover = make_cover_png(64, 64);
+        for payload in [&b"some plaintext"[..], b"", &[0xAB; 300][..]] {
+            let stego = encrypt_and_embed_png(&cover, payload, b"pass").expect("embed");
+            let h = header_of(&stego);
+            assert_eq!(h.crc32, 0, "header CRC must not be derived from plaintext");
+            if !payload.is_empty() {
+                assert_ne!(Header::crc32(payload), 0, "sanity: a plaintext CRC would be non-zero");
+            }
+            assert_eq!(extract_and_decrypt_png(&stego, b"pass").unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn compressed_path_also_stores_zero_crc() {
+        let mut rgba = cover_rgba(64, 64);
+        embed_payload_into_rgba8(&mut rgba, &[b'z'; 400], b"pass", 6).expect("embed");
+        let png = encode_png(rgba);
+        assert_eq!(header_of(&png).crc32, 0);
+        assert_eq!(extract_and_decrypt_png(&png, b"pass").unwrap(), vec![b'z'; 400]);
+    }
+
+    #[test]
+    fn forced_compression_flag_on_uncompressed_payload_fails_cleanly() {
+        // The flag byte is outside the AEAD, so an attacker can set it. The
+        // decrypted (uncompressed) plaintext then fails zstd decoding; this
+        // must surface as an error (and the buffer is wiped on that path).
+        let stego = encrypt_and_embed_png(&make_cover_png(64, 64), b"not zstd data", b"pass").unwrap();
+        let mut rgba = image::load_from_memory(&stego).unwrap().to_rgba8();
+        let mut header = extract_bytes_from_rgba8(&rgba, 0, 14);
+        header[5] |= 0b0000_0010;
+        embed_bits_into_rgba8(&mut rgba, &bytes_to_bits(&header)).unwrap();
+        let err = extract_no_panic(&encode_png(rgba), b"pass").expect_err("must fail");
+        assert!(format!("{err:#}").contains("zstd decompress failed"), "{err:#}");
+    }
+
+    #[test]
+    fn legacy_v1_image_with_plaintext_crc_remains_readable() {
+        // Prove the fixture really is legacy-format (CRC of plaintext)...
+        let h = header_of(LEGACY_V1_MESSAGE_PNG);
+        assert_eq!(h.version, 1);
+        assert_eq!(h.crc32, Header::crc32(LEGACY_MESSAGE));
+        // ...and that the current reader still opens it.
+        assert_eq!(extract_and_decrypt_png(LEGACY_V1_MESSAGE_PNG, LEGACY_PASS).unwrap(), LEGACY_MESSAGE);
+        assert!(extract_and_decrypt_png(LEGACY_V1_MESSAGE_PNG, b"wrong").is_err());
     }
 }
