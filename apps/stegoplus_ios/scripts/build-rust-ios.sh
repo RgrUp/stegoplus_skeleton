@@ -61,7 +61,11 @@ for t in "${TARGETS[@]}"; do
   echo "==> $lib ($(du -h "$lib" | cut -f1))"
   syms="$(nm -gU "$lib" 2>/dev/null | grep -Eo '_stgplus_[a-z_]+' | sort -u || true)"
   echo "$syms"
-  for s in _stgplus_encrypt_embed_png _stgplus_extract_decrypt_png _stgplus_free; do
+  for s in _stgplus_encrypt_embed_png _stgplus_extract_decrypt_png _stgplus_free \
+           _stgplus_generate_password _stgplus_generate_passphrase \
+           _stgplus_vault_create _stgplus_vault_open _stgplus_vault_close _stgplus_vault_save \
+           _stgplus_vault_reload _stgplus_vault_restore_backup _stgplus_vault_list \
+           _stgplus_vault_get_secret _stgplus_vault_add _stgplus_vault_update _stgplus_vault_delete; do
     grep -qx "$s" <<<"$syms" || { echo "error: $s missing from $lib" >&2; exit 1; }
   done
 done

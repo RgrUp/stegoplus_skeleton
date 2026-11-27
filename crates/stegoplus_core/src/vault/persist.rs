@@ -331,10 +331,18 @@ pub fn create_vault_file(
 
 /// Opens the primary vault image at `path`.
 pub fn load_vault_file(path: &Path, passphrase: &[u8]) -> Result<LoadedVault, PersistError> {
+    load_primary_with_image(path, passphrase).map(|(loaded, _)| loaded)
+}
+
+/// [`load_vault_file`], also returning the encrypted image bytes that were
+/// opened (the exact bytes the fingerprint was computed from). Used by the
+/// FFI session, which re-embeds into that image on save.
+pub(crate) fn load_primary_with_image(path: &Path, passphrase: &[u8]) -> Result<(LoadedVault, Vec<u8>), PersistError> {
     split_path(path)?;
     let bytes = read_capped(path)?;
     let vault = open_vault(&bytes, passphrase).map_err(PersistError::Open)?;
-    Ok(LoadedVault { vault, fingerprint: VaultFingerprint::of_image(&bytes), source: LoadSource::Primary })
+    let fingerprint = VaultFingerprint::of_image(&bytes);
+    Ok((LoadedVault { vault, fingerprint, source: LoadSource::Primary }, bytes))
 }
 
 /// Opens the primary vault image, falling back to the backup if the
@@ -351,7 +359,16 @@ pub fn load_vault_file(path: &Path, passphrase: &[u8]) -> Result<LoadedVault, Pe
 /// recent changes are not in it. Saving it requires restoring first (its
 /// fingerprint will not match the current primary).
 pub fn load_vault_file_with_fallback(path: &Path, passphrase: &[u8]) -> Result<LoadedVault, PersistError> {
-    let primary_err = match load_vault_file(path, passphrase) {
+    load_with_fallback_with_image(path, passphrase).map(|(loaded, _)| loaded)
+}
+
+/// [`load_vault_file_with_fallback`], also returning the encrypted image
+/// bytes that were opened (primary or backup).
+pub(crate) fn load_with_fallback_with_image(
+    path: &Path,
+    passphrase: &[u8],
+) -> Result<(LoadedVault, Vec<u8>), PersistError> {
+    let primary_err = match load_primary_with_image(path, passphrase) {
         Ok(v) => return Ok(v),
         Err(e @ (PersistError::InvalidPath | PersistError::SymlinkRefused | PersistError::Io { .. })) => {
             return Err(e)
@@ -361,11 +378,10 @@ pub fn load_vault_file_with_fallback(path: &Path, passphrase: &[u8]) -> Result<L
     let backup = backup_path_for(path)?;
     match read_capped(&backup) {
         Ok(bytes) => match open_vault(&bytes, passphrase) {
-            Ok(vault) => Ok(LoadedVault {
-                vault,
-                fingerprint: VaultFingerprint::of_image(&bytes),
-                source: LoadSource::Backup,
-            }),
+            Ok(vault) => {
+                let fingerprint = VaultFingerprint::of_image(&bytes);
+                Ok((LoadedVault { vault, fingerprint, source: LoadSource::Backup }, bytes))
+            }
             Err(_) => Err(primary_err),
         },
         Err(_) => Err(primary_err),

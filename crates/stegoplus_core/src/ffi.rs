@@ -85,7 +85,7 @@ pub const STGPLUS_ERR_PANIC: i32 = -4;
 ///
 /// # Safety
 /// Non-NULL arguments must be valid for writes.
-unsafe fn init_outputs(out_ptr: *mut *mut u8, out_len: *mut usize) -> bool {
+pub(crate) unsafe fn init_outputs(out_ptr: *mut *mut u8, out_len: *mut usize) -> bool {
     if !out_ptr.is_null() {
         out_ptr.write(ptr::null_mut());
     }
@@ -102,7 +102,7 @@ unsafe fn init_outputs(out_ptr: *mut *mut u8, out_len: *mut usize) -> bool {
 ///
 /// # Safety
 /// A non-NULL `p` must be readable for `len` bytes for the lifetime `'a`.
-unsafe fn borrow_input<'a>(
+pub(crate) unsafe fn borrow_input<'a>(
     p: *const u8,
     len: usize,
     allow_null_empty: bool,
@@ -132,7 +132,7 @@ unsafe fn borrow_input<'a>(
 ///
 /// # Safety
 /// `out_ptr` / `out_len` must be valid for writes.
-unsafe fn publish_output(mut buf: Vec<u8>, out_ptr: *mut *mut u8, out_len: *mut usize) {
+pub(crate) unsafe fn publish_output(mut buf: Vec<u8>, out_ptr: *mut *mut u8, out_len: *mut usize) {
     if buf.is_empty() {
         buf.zeroize();
         return; // outputs already NULL / 0

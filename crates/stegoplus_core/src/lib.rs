@@ -12,6 +12,8 @@ pub mod generators;
 pub mod vault;
 /// C-compatible FFI bridge (`stgplus_*` symbols).
 pub mod ffi;
+/// C-compatible FFI for the credential vault and generators (`stgplus_vault_*`, `stgplus_generate_*`).
+pub mod ffi_vault;
 
 // Re-export commonly used functions and types from crypto
 pub use crypto::{encrypt_aes_gcm_scrypt, decrypt_aes_gcm_scrypt, Encrypted};
