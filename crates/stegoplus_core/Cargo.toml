@@ -2,6 +2,8 @@
 name = "stegoplus_core"
 version = "0.1.0"
 edition = "2021"
+# File::try_lock (vault persistence locking) is stable since 1.89.
+rust-version = "1.89"
 
 [lib]
 name = "stegoplus_core"
