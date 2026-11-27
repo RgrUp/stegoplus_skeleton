@@ -11,6 +11,9 @@ struct NewVaultView: View {
     /// Vault covers are downscaled to this longest side: plenty of capacity
     /// (about 1 MB at 2048 × 1536) and much faster to save than a full photo.
     static let coverMaxPixelSize = 2048
+    /// A vault's picture cannot be changed later, so require room for a
+    /// few hundred items (60 KB; a 512 × 512 picture holds about 65 KB).
+    static let minimumCapacityBytes = 60_000
 
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
@@ -168,6 +171,10 @@ struct NewVaultView: View {
 
     private func create() {
         guard let cover, passphraseReady else { return }
+        guard cover.capacityBytes >= Self.minimumCapacityBytes else {
+            errorText = "This picture is too small to hold a vault (\(cover.width) × \(cover.height) px). Choose one at least about 512 × 512 px."
+            return
+        }
         let pass = passphrase
         errorText = nil
         busy = true
