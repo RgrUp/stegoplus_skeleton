@@ -78,6 +78,14 @@ actor VaultSession {
         try VaultCore.reload(try live())
     }
 
+    /// The saved vault photo exactly as stored on disk, for export. The
+    /// engine checks it is the version this session last loaded or saved
+    /// (`.conflict` otherwise) and refuses while opened from the backup
+    /// (`.refused`). Unsaved in-memory changes are not included.
+    func savedImage() throws -> Data {
+        try VaultCore.exportImage(try live())
+    }
+
     func restoreBackup() throws {
         try VaultCore.restoreBackup(try live())
         VaultStorage.applyProtection(to: fileURL)

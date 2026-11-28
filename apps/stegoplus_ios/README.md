@@ -122,6 +122,35 @@ apps/stegoplus_ios/
 - **App switcher.** An opaque cover is shown whenever the app is not active,
   so the snapshot iOS takes does not show credentials.
 
+## Exporting and moving a vault photo
+
+The encrypted PNG *is* the vault: it opens on any device with StegoPlus and
+the master passphrase. No account, cloud service or network is needed.
+
+- **Export Vault PNG** is available in two places:
+  - **Library:** touch and hold a photo. The file is copied exactly as last
+    saved, without unlocking (so it is not checked against a passphrase).
+    If a vault was just locked while saving, export waits for that save.
+  - **Inside an unlocked vault:** the Export Vault PNG row at the bottom of
+    the list. The Rust engine returns the file only if it is exactly the
+    version this vault last loaded or saved
+    (`stgplus_vault_export_image`). It is unavailable, with the reason
+    shown, while a save is running, while a change is not saved, and while
+    the vault is open read-only from its backup (restore first).
+- **Lossless.** The bytes are read from disk and written to the place you
+  pick in Files by `PNGDocument` unchanged: no decoding, resizing,
+  recompression or re-embedding. The suggested name is the photo's own
+  camera-style name (`IMG_1234`), never anything from the vault.
+- **It is a copy.** Changes made later to one copy never reach another.
+  There is no sync or merge.
+- **Move it as a file** (Files, AirDrop, USB, a file attachment). Saving to
+  Photos or sending it as a picture in Messages, Mail or social apps may
+  convert or compress it, which destroys the vault.
+- **Import** on the other device: Library → + → Import from Files, then
+  unlock with the same master passphrase.
+- **Reveal** recognises a vault photo and does not display its contents; it
+  points to the Library instead.
+
 ## Unsigned build on Codemagic (no Mac needed)
 
 `codemagic.yaml` defines one workflow, **`ios-unsigned-build`** (shown as
@@ -234,6 +263,8 @@ per 7 days.
 - [ ] Interoperability: a PNG from the iPhone reveals with the desktop or CLI
       app, and the other way round.
 - [ ] Airplane mode: everything still works.
+- [ ] Vault export and import: see the Phase 3E checklist in
+      `STEGOPLUS_3E_HANDOFF.md` at the repository root.
 
 ## Troubleshooting
 

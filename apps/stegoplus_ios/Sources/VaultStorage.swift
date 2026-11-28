@@ -20,6 +20,13 @@ enum VaultStorage {
     /// MAX_VAULT_IMAGE_BYTES (64 MiB).
     static let maxImportBytes = 64 * 1024 * 1024
 
+    static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+    /// A PNG file within the size limit (a cheap check, not a decode).
+    static func looksLikePNG(_ data: Data) -> Bool {
+        data.count <= maxImportBytes && data.starts(with: pngSignature)
+    }
+
     static func directory() throws -> URL {
         let fm = FileManager.default
         let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -61,12 +68,29 @@ enum VaultStorage {
     /// here, since that needs the passphrase: unlocking will verify them.
     static func importPhoto(from picked: URL) throws -> URL {
         let data = try readPickedFile(picked)
-        guard data.count <= maxImportBytes, data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else {
-            throw VaultCoreError.image
-        }
+        guard looksLikePNG(data) else { throw VaultCoreError.image }
         let dest = try newPhotoURL()
         try data.write(to: dest, options: [.withoutOverwriting, .completeFileProtection])
         return dest
+    }
+
+    /// A vault photo's bytes exactly as stored, for export. Blocking: call
+    /// from a detached task. Read fully into memory (not memory-mapped) and
+    /// never decoded or re-encoded. Saves replace the file by atomic rename,
+    /// so this sees one complete saved version.
+    static func savedBytes(of url: URL) throws -> Data {
+        let size = (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= maxImportBytes else { throw VaultCoreError.image }
+        let data = try Data(contentsOf: url)
+        guard looksLikePNG(data) else { throw VaultCoreError.image }
+        return data
+    }
+
+    /// The suggested export file name (without extension): the photo's own
+    /// neutral camera-style name, e.g. `IMG_1234`. Never derived from vault
+    /// contents.
+    static func exportName(for url: URL) -> String {
+        url.deletingPathExtension().lastPathComponent
     }
 
     /// Best effort: (re)applies complete protection to a vault photo and

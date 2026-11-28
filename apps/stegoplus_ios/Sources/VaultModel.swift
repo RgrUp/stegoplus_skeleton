@@ -12,9 +12,12 @@ final class AppState: ObservableObject {
     /// Unlocked in a sheet; presented once that sheet has dismissed (two
     /// presentations must not overlap in SwiftUI).
     private(set) var pendingVault: VaultModel?
+    /// Locked sessions that may still be finishing a save. Library export
+    /// waits for them, so it copies the file as finally saved.
+    private var closing: [Task<Void, Never>] = []
 
     func stage(_ vault: VaultModel) {
-        pendingVault?.lock()
+        track(pendingVault?.lock())
         pendingVault = vault
     }
 
@@ -25,10 +28,23 @@ final class AppState: ObservableObject {
     }
 
     func lockAll() {
-        openVault?.lock()
+        track(openVault?.lock())
         openVault = nil
-        pendingVault?.lock()
+        track(pendingVault?.lock())
         pendingVault = nil
+    }
+
+    /// Returns once every locked session has closed. A save already running
+    /// when its vault was locked has then finished (or failed), and no later
+    /// save of that session can happen.
+    func waitForClosingVaults() async {
+        let tasks = closing
+        closing = []
+        for task in tasks { await task.value }
+    }
+
+    private func track(_ task: Task<Void, Never>?) {
+        if let task { closing.append(task) }
     }
 }
 
@@ -78,6 +94,20 @@ final class VaultModel: ObservableObject, Identifiable {
     }
 
     var canEdit: Bool { !fromBackup && !isLocked }
+
+    /// Why Export Vault PNG is unavailable right now; nil when it is
+    /// available. Export copies only data that is saved to the vault file.
+    var exportBlockedReason: String? {
+        if isLocked { return "This vault is locked." }
+        if busy { return "Wait until the current save or export has finished." }
+        if fromBackup {
+            return "Restore this version first. The latest vault photo could not be read, so there is nothing current to export yet."
+        }
+        if hasUnsavedChanges || !unsavedIDs.isEmpty {
+            return "Save or discard your unsaved change first. Export copies only what is saved."
+        }
+        return nil
+    }
 
     func summary(_ id: UInt64) -> CredentialSummary? {
         all.first { $0.id == id }
@@ -187,11 +217,50 @@ final class VaultModel: ObservableObject, Identifiable {
         await refresh()
     }
 
+    // MARK: Export
+
+    /// The saved vault photo for export, byte-for-byte as stored. The engine
+    /// returns it only if it is the version this session last loaded or
+    /// saved. Runs on the session actor, so it cannot overlap a save, and
+    /// marks the model busy, so no change starts meanwhile. Returns nil (with
+    /// an alert, unless locked) if export is not possible.
+    func savedImageForExport() async -> Data? {
+        guard exportBlockedReason == nil, begin() else { return nil }
+        defer { busy = false }
+        do {
+            let data = try await session.savedImage()
+            guard !isLocked else { return nil }
+            guard VaultStorage.looksLikePNG(data) else {
+                alert = VaultAlert(title: "Not Exported", message: "The saved vault photo could not be read.")
+                return nil
+            }
+            return data
+        } catch {
+            guard !isLocked else { return nil }
+            let message: String
+            switch error as? VaultCoreError {
+            case .conflict?:
+                message = "The vault photo on this device was changed by another save after this vault was opened, so it was not exported. Lock the vault, unlock it again, then export."
+            case .refused?:
+                message = "Restore this version first, then export."
+            case .notFound?:
+                message = "The vault photo file is missing from this device."
+            default:
+                message = (error as? LocalizedError)?.errorDescription ?? "The vault photo could not be read."
+            }
+            alert = VaultAlert(title: "Not Exported", message: message)
+            return nil
+        }
+    }
+
     // MARK: Locking
 
     /// Closes the session (wiping it in Rust) and clears everything shown.
-    func lock() {
-        guard !isLocked else { return }
+    /// Returns the closing task (nil if already locked); it finishes once
+    /// any save still running on the session has finished.
+    @discardableResult
+    func lock() -> Task<Void, Never>? {
+        guard !isLocked else { return nil }
         isLocked = true
         all = []
         visible = []
@@ -201,7 +270,7 @@ final class VaultModel: ObservableObject, Identifiable {
         unsavedIDs = []
         hasUnsavedChanges = false
         let session = self.session
-        Task.detached { await session.close() }
+        return Task.detached { await session.close() }
     }
 
     // MARK: - Private

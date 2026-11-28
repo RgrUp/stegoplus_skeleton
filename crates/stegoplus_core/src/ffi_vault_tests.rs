@@ -664,3 +664,150 @@ fn corrupted_primary_opens_read_only_from_backup_until_restored() {
     assert_eq!(names, vec!["First", "Third"]);
     assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
 }
+
+// ---------------------------------------------------------------------
+// Export (Phase 3E)
+// ---------------------------------------------------------------------
+
+fn export(handle: u64) -> (i32, Vec<u8>) {
+    let mut out = sentinel();
+    let mut out_len = 999usize;
+    let code = unsafe { stgplus_vault_export_image(handle, &mut out, &mut out_len) };
+    (code, take_output(code, out, out_len))
+}
+
+#[test]
+fn export_returns_the_exact_saved_file_which_opens_as_an_independent_copy() {
+    let dir = TestDir::new();
+    let path = dir.vault_path();
+    let (code, h) = create(&path, &roomy_cover(), PASS);
+    assert_eq!(code, STGPLUS_OK);
+
+    // A newly created vault exports the file create wrote.
+    let (code, created) = export(h);
+    assert_eq!(code, STGPLUS_OK);
+    assert_eq!(created, fs::read(&path).unwrap());
+
+    let (_, first) = add(h, &Fields::new("First", "user", SECRET_MARKER, "", "note"));
+    assert_eq!(save(h), STGPLUS_OK);
+    let names_before = dir.names();
+    let (code, exported) = export(h);
+    assert_eq!(code, STGPLUS_OK);
+    assert_eq!(exported, fs::read(&path).unwrap(), "export is byte-for-byte the saved file");
+    assert!(exported.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(!contains(&exported, SECRET_MARKER.as_bytes()), "no plaintext in the exported image");
+
+    // Unsaved in-memory changes are not exported, and export writes nothing.
+    add(h, &Fields::new("Unsaved", "", "p2", "", ""));
+    let (code, again) = export(h);
+    assert_eq!(code, STGPLUS_OK);
+    assert_eq!(again, exported);
+    assert_eq!(dir.names(), names_before, "export creates no files");
+    assert_eq!(fs::read(&path).unwrap(), exported, "export leaves the vault file unchanged");
+    assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
+
+    // The copy opens elsewhere with the same reader and passphrase only.
+    let other = TestDir::new();
+    let copy = other.0.join("IMG_1234.png");
+    fs::write(&copy, &exported).unwrap();
+    let (code, _, _) = open(&copy, b"wrong-synthetic-passphrase");
+    assert_eq!(code, STGPLUS_ERR_OPERATION);
+    let (code, c, from_backup) = open(&copy, PASS);
+    assert_eq!((code, from_backup), (STGPLUS_OK, 0));
+    let summaries = list(c, "").1;
+    assert_eq!(summaries.iter().map(|s| s.id).collect::<Vec<_>>(), vec![first]);
+    assert_eq!(secret(c, first, STGPLUS_FIELD_PASSWORD), (STGPLUS_OK, SECRET_MARKER.to_owned()));
+
+    // Copies are independent: saving the copy does not touch the original.
+    add(c, &Fields::new("Only in copy", "", "p3", "", ""));
+    assert_eq!(save(c), STGPLUS_OK);
+    assert_eq!(fs::read(&path).unwrap(), exported);
+    assert_eq!(stgplus_vault_close(c), STGPLUS_OK);
+}
+
+#[test]
+fn export_refuses_invalid_handles_null_outputs_stale_and_backup_sessions() {
+    let dir = TestDir::new();
+    let path = dir.vault_path();
+    assert_eq!(export(0).0, STGPLUS_ERR_INVALID_HANDLE);
+    assert_eq!(export(u64::MAX).0, STGPLUS_ERR_INVALID_HANDLE);
+
+    let (code, h) = create(&path, &roomy_cover(), PASS);
+    assert_eq!(code, STGPLUS_OK);
+    let mut out = sentinel();
+    let mut out_len = 999usize;
+    assert_eq!(unsafe { stgplus_vault_export_image(h, ptr::null_mut(), &mut out_len) }, STGPLUS_ERR_NULL_ARG);
+    assert_eq!(out_len, 0);
+    assert_eq!(unsafe { stgplus_vault_export_image(h, &mut out, ptr::null_mut()) }, STGPLUS_ERR_NULL_ARG);
+    assert!(out.is_null());
+
+    add(h, &Fields::new("First", "", "p1", "", ""));
+    assert_eq!(save(h), STGPLUS_OK);
+
+    // Another session saves: this session's view is stale, so it must not
+    // present the newer file as its own saved data.
+    let (code, other, _) = open(&path, PASS);
+    assert_eq!(code, STGPLUS_OK);
+    add(other, &Fields::new("Other", "", "p2", "", ""));
+    assert_eq!(save(other), STGPLUS_OK);
+    let on_disk = fs::read(&path).unwrap();
+    assert_eq!(export(h).0, STGPLUS_ERR_CONFLICT);
+    assert_eq!(export(other), (STGPLUS_OK, on_disk.clone()));
+    assert_eq!(fs::read(&path).unwrap(), on_disk);
+    assert_eq!(stgplus_vault_close(other), STGPLUS_OK);
+    assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
+    assert_eq!(export(h).0, STGPLUS_ERR_INVALID_HANDLE, "closed handle");
+
+    // Opened from the backup: the primary on disk is the unreadable one.
+    let (code, h, _) = open(&path, PASS);
+    assert_eq!(code, STGPLUS_OK);
+    add(h, &Fields::new("Third", "", "p3", "", ""));
+    assert_eq!(save(h), STGPLUS_OK); // .bak = the version with First + Other
+    assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
+    fs::write(&path, b"corrupted primary").unwrap();
+    let (code, h, from_backup) = open(&path, PASS);
+    assert_eq!((code, from_backup), (STGPLUS_OK, 1));
+    assert_eq!(export(h).0, STGPLUS_ERR_REFUSED);
+    assert_eq!(fs::read(&path).unwrap(), b"corrupted primary");
+    assert_eq!(stgplus_vault_restore_backup(h), STGPLUS_OK);
+    let (code, restored) = export(h);
+    assert_eq!(code, STGPLUS_OK);
+    assert_eq!(restored, fs::read(&path).unwrap());
+
+    // Missing file.
+    fs::remove_file(&path).unwrap();
+    assert_eq!(export(h).0, STGPLUS_ERR_NOT_FOUND);
+    assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
+}
+
+/// Guards the iOS Reveal screen's vault check: decrypting an exported vault
+/// through the general Reveal call (`stgplus_extract_decrypt_png`) yields
+/// a payload starting with "VLT1" and a NUL byte (high byte of the
+/// big-endian format version), which ordinary text messages never contain.
+#[test]
+fn exported_vault_decrypted_by_reveal_starts_with_vault_marker_and_nul() {
+    let dir = TestDir::new();
+    let (code, h) = create(&dir.vault_path(), &roomy_cover(), PASS);
+    assert_eq!(code, STGPLUS_OK);
+    add(h, &Fields::new("Service", "user", SECRET_MARKER, "", ""));
+    assert_eq!(save(h), STGPLUS_OK);
+    let (code, exported) = export(h);
+    assert_eq!(code, STGPLUS_OK);
+    assert_eq!(stgplus_vault_close(h), STGPLUS_OK);
+
+    let mut out = sentinel();
+    let mut out_len = 999usize;
+    let code = unsafe {
+        crate::ffi::stgplus_extract_decrypt_png(
+            exported.as_ptr(),
+            exported.len(),
+            PASS.as_ptr(),
+            PASS.len(),
+            &mut out,
+            &mut out_len,
+        )
+    };
+    let plain = take_output(code, out, out_len);
+    assert_eq!(code, STGPLUS_OK);
+    assert!(plain.starts_with(b"VLT1\0"), "vault payload prefix");
+}

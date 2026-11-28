@@ -358,6 +358,21 @@ pub(crate) fn load_primary_with_image(path: &Path, passphrase: &[u8]) -> Result<
 /// *previous* saved version; it should tell the user, since the most
 /// recent changes are not in it. Saving it requires restoring first (its
 /// fingerprint will not match the current primary).
+/// Reads the vault image at `path` exactly as stored (for export) and
+/// checks that it is the version identified by `expected`, the fingerprint
+/// of the image the caller last loaded or saved. Read-only: no lock is
+/// taken (saves replace the file by atomic `rename`, so a reader sees one
+/// complete version) and nothing is decoded or written. A file that
+/// differs from `expected` fails with [`PersistError::Conflict`].
+pub(crate) fn read_saved_image(path: &Path, expected: &VaultFingerprint) -> Result<Vec<u8>, PersistError> {
+    split_path(path)?;
+    let bytes = read_capped(path)?;
+    if VaultFingerprint::of_image(&bytes) != *expected {
+        return Err(PersistError::Conflict);
+    }
+    Ok(bytes)
+}
+
 pub fn load_vault_file_with_fallback(path: &Path, passphrase: &[u8]) -> Result<LoadedVault, PersistError> {
     load_with_fallback_with_image(path, passphrase).map(|(loaded, _)| loaded)
 }

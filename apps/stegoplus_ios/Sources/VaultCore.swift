@@ -173,6 +173,14 @@ enum VaultCore {
         try check(stgplus_vault_restore_backup(handle))
     }
 
+    /// The saved vault image, byte-for-byte as stored (see
+    /// `stgplus_vault_export_image`).
+    static func exportImage(_ handle: UInt64) throws -> Data {
+        try withOutput({ stgplus_vault_export_image(handle, $0, $1) }) { bytes in
+            bytes.isEmpty ? Data() : Data(buffer: bytes)
+        }
+    }
+
     // MARK: Credentials
 
     static func list(_ handle: UInt64, query: String) throws -> [CredentialSummary] {

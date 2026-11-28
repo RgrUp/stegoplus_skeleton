@@ -89,9 +89,9 @@ use crate::ffi::{
 };
 use crate::generators::{generate_passphrase_default, generate_password_default};
 use crate::vault::{
-    cleanup_stale_temp_files, create_vault_file, load_with_fallback_with_image, restore_vault_from_backup,
-    save_vault_file, CredentialSummary, CredentialUpdate, Durability, LoadSource, PersistError, Vault,
-    VaultError, VaultFingerprint, VaultImageError, MAX_ENTRIES, MAX_FIELD_LEN,
+    cleanup_stale_temp_files, create_vault_file, load_with_fallback_with_image, read_saved_image,
+    restore_vault_from_backup, save_vault_file, CredentialSummary, CredentialUpdate, Durability, LoadSource,
+    PersistError, Vault, VaultError, VaultFingerprint, VaultImageError, MAX_ENTRIES, MAX_FIELD_LEN,
 };
 
 /* ---------------- return codes (in addition to crate::ffi's) ---------------- */
@@ -551,6 +551,39 @@ pub extern "C" fn stgplus_vault_restore_backup(handle: u64) -> i32 {
                 }
                 Ok(())
             })
+        },
+    )
+}
+
+/// Returns the saved vault image exactly as stored on disk, for export: the
+/// bytes are read and handed back unchanged (no decoding, re-encoding or
+/// re-embedding). They are returned only if they are the version this
+/// session last loaded or saved (same fingerprint); otherwise
+/// `STGPLUS_ERR_CONFLICT`. In-memory changes that were not saved are not in
+/// the result. Refused with `STGPLUS_ERR_REFUSED` while the session was
+/// opened from the backup (the primary on disk is the unreadable version),
+/// until `stgplus_vault_restore_backup` succeeds. Free with `stgplus_free`.
+///
+/// # Safety
+/// See the caller contract in the header.
+#[no_mangle]
+pub unsafe extern "C" fn stgplus_vault_export_image(handle: u64, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
+    contain(
+        || {
+            init_outputs(out_ptr, out_len);
+        },
+        || {
+            if !init_outputs(out_ptr, out_len) {
+                return Err(STGPLUS_ERR_NULL_ARG);
+            }
+            let image = with_session(handle, |s| {
+                if s.source == LoadSource::Backup {
+                    return Err(STGPLUS_ERR_REFUSED);
+                }
+                read_saved_image(&s.path, &s.fingerprint).map_err(|e| persist_code(&e))
+            })?;
+            publish_output(image, out_ptr, out_len);
+            Ok(())
         },
     )
 }

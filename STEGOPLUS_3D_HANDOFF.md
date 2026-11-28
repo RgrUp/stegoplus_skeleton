@@ -128,7 +128,7 @@ Remaining concerns:
    - service, username and URL are plain strings in Rust
    - no master-passphrase change operation
    - quarantine files are never cleaned up
-6. **Concealment:** vault photos get camera-style names (`IMG_1234.png`) and the app has a photo-grid look, but on-screen labels are explicit ("Vault", "Unlock") for usability. Vault files aren't visible in Files, so they can't be exported from the app yet. A vault can be imported, but there's no export or backup action.
+6. **Concealment:** vault photos get camera-style names (`IMG_1234.png`) and the app has a photo-grid look, but on-screen labels are explicit ("Vault", "Unlock") for usability. Vault files aren't visible in Files. *(Phase 3E adds Export Vault PNG; see `STEGOPLUS_3E_HANDOFF.md`.)*
 
 ## iPhone 13 manual acceptance checklist
 

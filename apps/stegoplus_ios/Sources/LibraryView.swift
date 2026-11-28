@@ -12,6 +12,7 @@ struct LibraryView: View {
     @State private var showNewVault = false
     @State private var showImporter = false
     @State private var unlockTarget: PhotoItem?
+    @State private var exportItem: VaultExport?
     @State private var errorText: String?
 
     private let columns = [GridItem(.adaptive(minimum: 100), spacing: 2)]
@@ -37,7 +38,21 @@ struct LibraryView: View {
                     ForEach(photos, id: \.self) { url in
                         Button { unlockTarget = PhotoItem(url: url) } label: { cell(url) }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    Task { await prepareExport(url) }
+                                } label: {
+                                    Label("Export Vault PNG…", systemImage: "square.and.arrow.up")
+                                }
+                            }
                     }
+                }
+                if !photos.isEmpty {
+                    Text("Touch and hold a photo to export it, for a backup or another device.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding()
                 }
                 if let e = errorText {
                     Text(e).font(.footnote).foregroundStyle(.red).padding()
@@ -63,6 +78,9 @@ struct LibraryView: View {
             }
             .sheet(item: $unlockTarget, onDismiss: afterSheet) { item in
                 UnlockView(fileURL: item.url, preview: thumbnails[item.url])
+            }
+            .sheet(item: $exportItem) { item in
+                VaultExportView(export: item)
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.png]) { result in
                 importPhoto(result)
@@ -106,6 +124,24 @@ struct LibraryView: View {
             VaultStorage.thumbnail(of: url, maxPixelSize: 300)
         }.value
         thumbnails[url] = image
+    }
+
+    /// Reads the photo's saved bytes exactly as stored (no decode) and
+    /// offers them for export. Waits first for any just-locked vault to
+    /// finish closing, so a save still in progress is included.
+    private func prepareExport(_ url: URL) async {
+        errorText = nil
+        await app.waitForClosingVaults()
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try VaultStorage.savedBytes(of: url)
+            }.value
+            exportItem = VaultExport(document: PNGDocument(data: data),
+                                     filename: VaultStorage.exportName(for: url),
+                                     checked: false)
+        } catch {
+            errorText = "This photo could not be read for export."
+        }
     }
 
     private func importPhoto(_ result: Result<URL, Error>) {

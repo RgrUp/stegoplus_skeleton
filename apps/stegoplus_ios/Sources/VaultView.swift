@@ -9,6 +9,7 @@ struct VaultView: View {
 
     @State private var showAdd = false
     @State private var pendingDelete: CredentialSummary?
+    @State private var exportItem: VaultExport?
 
     var body: some View {
         if model.isLocked {
@@ -69,6 +70,17 @@ struct VaultView: View {
                         Text("No matches.")
                     }
                 }
+                Section {
+                    Button {
+                        Task { await exportVault() }
+                    } label: {
+                        Label("Export Vault PNG…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(model.exportBlockedReason != nil)
+                } footer: {
+                    Text(model.exportBlockedReason
+                         ?? "Saves an exact copy of the encrypted vault photo, as last saved, to Files: for a backup or another device.")
+                }
             }
             .searchable(text: $model.query, prompt: "Service, username or website")
             .autocorrectionDisabled()
@@ -92,6 +104,9 @@ struct VaultView: View {
             .sheet(isPresented: $showAdd) {
                 CredentialEditorView(model: model, editing: nil)
             }
+            .sheet(item: $exportItem) { item in
+                VaultExportView(export: item)
+            }
             .confirmationDialog(
                 "Delete this item?",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -114,6 +129,16 @@ struct VaultView: View {
             }
         }
         .privacyCover()
+    }
+
+    /// Fetches the saved, engine-checked vault photo bytes and offers them
+    /// for export. Unsaved changes, a running save, or a backup session
+    /// block this (see `VaultModel.exportBlockedReason`).
+    private func exportVault() async {
+        guard let data = await model.savedImageForExport() else { return }
+        exportItem = VaultExport(document: PNGDocument(data: data),
+                                 filename: VaultStorage.exportName(for: model.session.fileURL),
+                                 checked: true)
     }
 }
 

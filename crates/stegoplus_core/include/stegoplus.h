@@ -200,6 +200,15 @@ int32_t stgplus_vault_reload(uint64_t handle, int32_t *out_from_backup);
  * primary still opens. Afterwards the session can save. */
 int32_t stgplus_vault_restore_backup(uint64_t handle);
 
+/* The saved vault image exactly as stored, for export (free with
+ * stgplus_free). The bytes are read from disk and returned unchanged: no
+ * decode, re-encode or re-embed. Returned only if they are the version this
+ * session last loaded or saved, else CONFLICT; unsaved in-memory changes are
+ * not included. REFUSED while the session was opened from the backup, until
+ * stgplus_vault_restore_backup succeeds. */
+int32_t stgplus_vault_export_image(uint64_t handle,
+                                   uint8_t **out_ptr, size_t *out_len);
+
 /* Credential summaries, never passwords or notes. A non-empty query keeps
  * entries whose service, username or url contains it (case-insensitive);
  * (NULL, 0) lists all. Output (free with stgplus_free), little-endian:
