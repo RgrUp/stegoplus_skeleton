@@ -2,7 +2,7 @@
 
 - **Branch:** `feature/stegoplus-3g-windows-clipboard`, from the verified Phase 3F checkpoint `868dc45`. `master` is untouched at `ae351ef`.
 - **Not pushed, merged or deployed.** No other Phase 3G work was done.
-- **Status: READY FOR WINDOWS MANUAL ACCEPTANCE.** Nothing here proves that Windows honours the markers; that needs a device.
+- **Status: LOCAL WINDOWS FIX ACCEPTED (2026-11-28); CLOUD SYNC UNVERIFIED.** The owner reported 7 of 8 device checks passing. Cloud clipboard sync (checklist step 8) has not been tested and is **not** claimed to be protected. See [Acceptance record](#acceptance-record).
 
 ## Problem
 
@@ -129,3 +129,10 @@ The 12 protocol tests use a fake clipboard with Win32-like semantics:
 12. **macOS/Linux regression,** when available: copy, paste and the 30 s clear behave as before.
 
 Record steps 2, 3 and 8 explicitly. They are the device-only confirmation that Windows honours the markers.
+
+## Acceptance record
+
+- **Date:** 2026-11-28. **Commit tested:** `05c9ea8`. **Device:** owner's Windows machine.
+- **Result:** 7 of 8 checks pass. The owner accepts the local Windows clipboard fix: the Win+V history exclusion, timed clearing, preserving other programs' content, and the exit clear.
+- **Unverified:** cloud clipboard sync (step 8), because no second signed-in device was tested. Until it is tested, treat the `CanUploadToCloudClipboard` marker as untested. Users who need that assurance should turn off "Sync across devices".
+- **Not covered by this protection:** third-party clipboard managers, and endpoint monitoring software or malware. These may ignore the markers or read the clipboard while the secret is on it. The limitations above still apply.
