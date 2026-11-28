@@ -76,7 +76,18 @@ fn main() -> Result<()> {
                 p.set_file_name("revealed.bin");
                 p
             });
-            stegoplus_core::stego::reveal_file(&stego, passphrase.as_bytes(), &out_path)?;
+            // Decrypted and checked in memory first: a credential vault is
+            // refused before any output file is created.
+            if let Err(e) = stegoplus_core::stego::reveal_file(&stego, passphrase.as_bytes(), &out_path) {
+                if e.downcast_ref::<stegoplus_core::stego::CredentialVaultPayload>().is_some() {
+                    anyhow::bail!(
+                        "{} is a StegoPlus password vault, not a hidden message. Nothing was revealed or written. \
+                         Use `stegoplus_cli vault ...` to work with it.",
+                        stego.display()
+                    );
+                }
+                return Err(e);
+            }
             println!("Revealed → {}", out_path.display());
             Ok(())
         }

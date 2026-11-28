@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{fs, path::PathBuf, time::Duration,sync::Mutex};
+use std::{path::PathBuf, time::Duration, sync::Mutex};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri::State;
@@ -53,20 +53,17 @@ fn hide_message(
     let cover = PathBuf::from(&cover_path);
     let out = PathBuf::from(&out_path);
 
-    // temp payload file (core hides files)
-    let mut tmp = std::env::temp_dir();
-    tmp.push(format!("stegoplus_payload_{}.txt", std::process::id()));
-
-    fs::write(&tmp, message.as_bytes()).map_err(|e| format!("write temp payload failed: {e}"))?;
-
-    // same default as CLI: compression level 6
-    stegoplus_core::stego::hide_file(&cover, &out, passphrase.as_bytes(), &tmp, 6)
+    // The message stays in memory (no plaintext temp file). Same default as
+    // the CLI: compression level 6.
+    stegoplus_core::stego::hide_bytes(&cover, &out, passphrase.as_bytes(), message.as_bytes(), 6)
         .map_err(|e| e.to_string())?;
-
-    let _ = fs::remove_file(&tmp);
 
     Ok(format!("Wrote {}", out.display()))
 }
+
+/// Shown instead of a vault's contents when Reveal is used on a vault photo.
+const VAULT_REVEAL_REFUSED: &str = "This image is a StegoPlus password vault, not a hidden message. \
+Its contents were not revealed or saved anywhere. Open it in the Password Vault section instead.";
 
 #[tauri::command]
 fn reveal_message(
@@ -78,27 +75,28 @@ fn reveal_message(
 
     let stego = PathBuf::from(&stego_path);
 
-    let mut out = std::env::temp_dir();
-    out.push(format!("stegoplus_revealed_{}.bin", std::process::id()));
+    // Decrypted and checked in memory: no plaintext file is written, and a
+    // credential vault is refused (and wiped) instead of being shown.
+    let bytes = stegoplus_core::stego::reveal_message_from_path(&stego, passphrase.as_bytes()).map_err(|e| {
+        if e.downcast_ref::<stegoplus_core::stego::CredentialVaultPayload>().is_some() {
+            VAULT_REVEAL_REFUSED.to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
 
-    stegoplus_core::stego::reveal_file(&stego, passphrase.as_bytes(), &out)
-        .map_err(|e| e.to_string())?;
+    let output = match std::str::from_utf8(&bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => format!("[non-UTF8 output; base64]\n{}", B64.encode(&bytes[..])),
+    };
 
-    let bytes = fs::read(&out).map_err(|e| format!("read revealed failed: {e}"))?;
-    let _ = fs::remove_file(&out);
+    // store for copy button
+    *secrets
+        .last_revealed
+        .lock()
+        .map_err(|_| "Mutex poisoned")? = Some(output.clone());
 
-    let output = match String::from_utf8(bytes) {
-    Ok(s) => s,
-    Err(e) => format!("[non-UTF8 output; base64]\n{}", B64.encode(e.into_bytes())),
-};
-
-// store for copy button
-*secrets
-    .last_revealed
-    .lock()
-    .map_err(|_| "Mutex poisoned")? = Some(output.clone());
-
-Ok(output)
+    Ok(output)
 }
 
 #[tauri::command]

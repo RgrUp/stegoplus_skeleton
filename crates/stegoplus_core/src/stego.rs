@@ -393,8 +393,72 @@ fn extract_payload_from_rgba8(
     Ok(std::mem::take(&mut *pt))
 }
 
+/* ---------------- Messages vs. credential vaults ---------------- */
+
+/// Error returned by the *message* Hide/Reveal functions when a payload is
+/// a StegoPlus credential vault (Phase 3F).
+///
+/// A vault image decrypts, with its master passphrase, like any hidden
+/// message, but its plaintext is the serialized vault (`VLT1`): every
+/// service, username, password and note. The message functions refuse it
+/// instead of returning or writing it, so a vault is never dumped as a
+/// "revealed message". Open vaults with the vault API
+/// ([`crate::vault::VaultSession`]) instead.
+///
+/// Callers can detect it with `err.downcast_ref::<CredentialVaultPayload>()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialVaultPayload;
+
+impl std::fmt::Display for CredentialVaultPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "this image holds a StegoPlus password vault, not a hidden message; \
+             open it as a vault instead (nothing was revealed or written)",
+        )
+    }
+}
+
+impl std::error::Error for CredentialVaultPayload {}
+
+/// True if a decrypted payload is a StegoPlus credential vault: the
+/// `VLT1` magic followed by the high byte (0) of its big-endian format
+/// version. Only meaningful after authenticated decryption (AES-GCM has
+/// verified the payload), as in the functions below. Text messages never
+/// contain a NUL byte, so ordinary messages are not affected; a message
+/// that merely starts with the text "VLT1" is not a vault.
+pub fn is_credential_vault_payload(plaintext: &[u8]) -> bool {
+    plaintext.len() >= 5 && plaintext[..4] == crate::vault::VAULT_MAGIC && plaintext[4] == 0
+}
+
+/// Wipes and refuses a vault payload; passes any other payload through.
+fn refuse_vault(pt: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>> {
+    if is_credential_vault_payload(&pt) {
+        // `pt` is wiped on drop.
+        return Err(CredentialVaultPayload.into());
+    }
+    Ok(pt)
+}
+
+/// Reveals a hidden *message* from a PNG-encoded stego image, in memory.
+/// Fails with [`CredentialVaultPayload`] (after wiping the plaintext) if
+/// the image holds a credential vault. Nothing is written to disk.
+pub fn reveal_message_png(stego: &[u8], passphrase: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    refuse_vault(Zeroizing::new(extract_and_decrypt_png(stego, passphrase)?))
+}
+
+/// Like [`reveal_message_png`], reading the stego image from `stego_path`
+/// (any format the `image` crate opens, e.g. PNG or BMP). Nothing is
+/// written to disk.
+pub fn reveal_message_from_path(stego_path: &Path, passphrase: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let rgba = image::open(stego_path)
+        .with_context(|| format!("Failed to open image: {}", stego_path.display()))?
+        .to_rgba8();
+    refuse_vault(Zeroizing::new(extract_payload_from_rgba8(&rgba, passphrase)?))
+}
+
 /* ---------------- Public API: hide / reveal ---------------- */
 
+/// Hides the *message* in `payload_file` (see [`hide_bytes`]).
 pub fn hide_file(
     cover_path: &Path,
     out_path: &Path,
@@ -402,17 +466,33 @@ pub fn hide_file(
     payload_file: &Path,
     compress_level: i32, // 0 = off, else 0..=21 zstd
 ) -> Result<()> {
+    let plaintext = Zeroizing::new(
+        fs::read(payload_file).with_context(|| format!("Failed to read payload: {}", payload_file.display()))?,
+    );
+    hide_bytes(cover_path, out_path, passphrase, &plaintext, compress_level)
+}
+
+/// Hides the *message* `payload` in the cover at `cover_path` and saves the
+/// stego image to `out_path`. The payload stays in memory (no temp file).
+/// A payload that is a serialized credential vault is refused with
+/// [`CredentialVaultPayload`]: vaults are created with the vault API.
+pub fn hide_bytes(
+    cover_path: &Path,
+    out_path: &Path,
+    passphrase: &[u8],
+    payload: &[u8],
+    compress_level: i32, // 0 = off, else 0..=21 zstd
+) -> Result<()> {
+    if is_credential_vault_payload(payload) {
+        return Err(CredentialVaultPayload.into());
+    }
     // load cover as RGBA8 buffer
     let mut rgba = image::open(cover_path)
         .with_context(|| format!("Failed to open cover: {}", cover_path.display()))?
         .to_rgba8();
 
-    // read payload
-    let plaintext = fs::read(payload_file)
-        .with_context(|| format!("Failed to read payload: {}", payload_file.display()))?;
-
     // compress + encrypt + header + capacity check + embed (in-memory)
-    embed_payload_into_rgba8(&mut rgba, &plaintext, passphrase, compress_level)?;
+    embed_payload_into_rgba8(&mut rgba, payload, passphrase, compress_level)?;
 
     // save from RGBA8 buffer
     image::DynamicImage::ImageRgba8(rgba).save(out_path)
@@ -420,21 +500,25 @@ pub fn hide_file(
     Ok(())
 }
 
+/// Reveals a hidden *message* and writes it to `out_path` (the user asked
+/// for this file). The payload is decrypted and checked in memory first:
+/// a credential vault is refused with [`CredentialVaultPayload`] before
+/// `out_path` is created, as is a wrong passphrase or damaged image. If
+/// writing a new file fails part-way, the partial file is removed (best
+/// effort; a file that already existed is never removed).
 pub fn reveal_file(
     stego_path: &Path,
     passphrase: &[u8],
     out_path: &Path,
 ) -> Result<()> {
-    // load stego
-    let rgba = image::open(stego_path)
-    .with_context(|| format!("Failed to open image: {}", stego_path.display()))?
-    .to_rgba8();
-
-    // extract + decrypt + decompress (in-memory)
-    let pt = extract_payload_from_rgba8(&rgba, passphrase)?;
-
-    std::fs::write(out_path, &pt)
-        .with_context(|| format!("Failed to write {}", out_path.display()))?;
+    let pt = reveal_message_from_path(stego_path, passphrase)?;
+    let existed = fs::symlink_metadata(out_path).is_ok();
+    if let Err(e) = fs::write(out_path, &pt[..]) {
+        if !existed {
+            let _ = fs::remove_file(out_path);
+        }
+        return Err(anyhow::Error::new(e).context(format!("Failed to write {}", out_path.display())));
+    }
     Ok(())
 }
 
@@ -778,3 +862,7 @@ mod tests {
         assert!(extract_and_decrypt_png(LEGACY_V1_MESSAGE_PNG, b"wrong").is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "stego_message_tests.rs"]
+mod message_tests;
