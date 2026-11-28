@@ -1,0 +1,17 @@
+{
+  "format": "StegoPlus vault image, VLT1 format version 1 (unchanged by Phase 3F)",
+  "passphrase": "synthetic fixture passphrase never use",
+  "synthetic_only": true,
+  "vault.png": {
+    "kind": "credential vault",
+    "entries": [
+      { "service": "Example Mail", "username": "alice@example.invalid", "password": "Fixture-Password-1!aA", "url": "https://mail.example.invalid", "notes": null },
+      { "service": "Example Bank", "username": "alice", "password": "Fixture-Password-2@bB", "url": null, "notes": "Synthetic note: not a real account." },
+      { "service": "Ünïcödé Sërvice", "username": "名前", "password": "Fixture-Password-3#cC", "url": "https://unicode.example.invalid", "notes": "Line 1\nLine 2" }
+    ]
+  },
+  "message.png": {
+    "kind": "ordinary hidden message (in-memory Hide, no compression)",
+    "message": "StegoPlus synthetic fixture message (not a vault)."
+  }
+}

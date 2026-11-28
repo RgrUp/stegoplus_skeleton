@@ -8,6 +8,9 @@ stegoplus_core = { path = "../../crates/stegoplus_core" }
 clap = { version = "4.5", features = ["derive"] }
 indicatif = "0.17"
 anyhow = "1.0"
+# No-echo terminal prompts for master passphrases and passwords.
+rpassword = "7"
+zeroize = "1"
 
 [dev-dependencies]
 # Test fixtures only (synthetic cover images); same version as the core uses.

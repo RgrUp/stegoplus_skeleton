@@ -9,10 +9,13 @@ use zstd::stream::encode_all;
 use zeroize::Zeroizing;
 use std::fs;
 
+/// Debug tracing (lengths, nonce, salt; never keys or plaintext). Only in
+/// debug builds with `STEGOPLUS_DEBUG` set, and on stderr, so it never mixes
+/// into a front end's stdout (e.g. a secret printed by the CLI).
 macro_rules! dprintln {
     ($($arg:tt)*) => {
-        if cfg!(debug_assertions) {
-            println!($($arg)*);
+        if cfg!(debug_assertions) && std::env::var_os("STEGOPLUS_DEBUG").is_some() {
+            eprintln!($($arg)*);
         }
     };
 }
