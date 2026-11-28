@@ -12,6 +12,10 @@ use arboard::Clipboard;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use zeroize::Zeroize;
+use std::sync::Arc;
+
+mod desktop_vault;
+use desktop_vault::{parse_id, ActiveVault, ChangeOutcome, CredentialFields, SecretField, SummaryRow, VaultStatus};
 
 #[derive(Default)]
 struct AppSecrets {
@@ -307,9 +311,248 @@ fn zeroize_secrets(secrets: State<AppSecrets>) -> Result<String, String> {
     Ok("Secrets zeroized ✅".into())
 }
 
+/* ---------------- Password vault (Phase 3F-2) ---------------- */
+
+/// The unlocked vault, if any. Dropping it locks the vault: the Rust
+/// session wipes the master passphrase, passwords and notes.
+#[derive(Default, Clone)]
+struct VaultState(Arc<Mutex<Option<ActiveVault>>>);
+
+/// How long a copied vault password stays on the clipboard.
+const VAULT_CLIPBOARD_SECONDS: u64 = 30;
+
+/// Runs vault work (scrypt, PNG encode/decode, file I/O) on a blocking
+/// worker thread, never on the UI thread.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "Internal error.".to_string())?
+}
+
+fn with_vault<T>(state: &VaultState, f: impl FnOnce(&mut ActiveVault) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = state.0.lock().unwrap_or_else(|p| p.into_inner());
+    let vault = guard.as_mut().ok_or_else(|| "The vault is locked.".to_string())?;
+    f(vault)
+}
+
+fn replace_vault(state: &VaultState, vault: Option<ActiveVault>) {
+    let mut guard = state.0.lock().unwrap_or_else(|p| p.into_inner());
+    // The previous vault (if any) is dropped here: locked and wiped.
+    *guard = vault;
+}
+
+#[tauri::command]
+fn vault_generate_passphrase() -> Result<String, String> {
+    stegoplus_core::generate_passphrase_default().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vault_generate_password() -> Result<String, String> {
+    stegoplus_core::generate_password_default().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn vault_create(
+    state: State<'_, VaultState>,
+    cover_path: String,
+    vault_path: String,
+    passphrase: String,
+) -> Result<VaultStatus, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let mut passphrase = passphrase;
+        replace_vault(&state, None);
+        let result = ActiveVault::create(&PathBuf::from(cover_path), &PathBuf::from(vault_path), &passphrase);
+        passphrase.zeroize();
+        let vault = result?;
+        let status = vault.status();
+        replace_vault(&state, Some(vault));
+        Ok(status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_open(state: State<'_, VaultState>, vault_path: String, passphrase: String) -> Result<VaultStatus, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let mut passphrase = passphrase;
+        replace_vault(&state, None);
+        let result = ActiveVault::open(&PathBuf::from(vault_path), &passphrase);
+        passphrase.zeroize();
+        let vault = result?;
+        let status = vault.status();
+        replace_vault(&state, Some(vault));
+        Ok(status)
+    })
+    .await
+}
+
+/// Locks the vault. Waits for a save in progress to finish first.
+#[tauri::command]
+async fn vault_lock(state: State<'_, VaultState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        replace_vault(&state, None);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_status(state: State<'_, VaultState>) -> Result<Option<VaultStatus>, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let guard = state.0.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(guard.as_ref().map(|v| v.status()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_list(state: State<'_, VaultState>, query: String) -> Result<Vec<SummaryRow>, String> {
+    let state = state.inner().clone();
+    blocking(move || with_vault(&state, |v| Ok(v.list(&query)))).await
+}
+
+/// One password or notes value, on explicit user action only.
+#[tauri::command]
+async fn vault_reveal(state: State<'_, VaultState>, id: String, field: String) -> Result<String, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let id = parse_id(&id)?;
+        let field = match field.as_str() {
+            "password" => SecretField::Password,
+            "notes" => SecretField::Notes,
+            _ => return Err("Unknown field.".into()),
+        };
+        with_vault(&state, |v| v.secret(id, field))
+    })
+    .await
+}
+
+/// Copies a saved password to the clipboard and clears it after
+/// `VAULT_CLIPBOARD_SECONDS` if it is still there. Refused for a password
+/// that is not saved yet.
+#[tauri::command]
+async fn vault_copy_password(state: State<'_, VaultState>, id: String) -> Result<String, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let id = parse_id(&id)?;
+        let password = with_vault(&state, |v| v.password_for_copy(id))?;
+        copy_with_expiry(password, Duration::from_secs(VAULT_CLIPBOARD_SECONDS))?;
+        Ok(format!(
+            "Password copied. It is cleared from the clipboard after {VAULT_CLIPBOARD_SECONDS} seconds if still there. \
+             Other apps and clipboard managers can read it before then."
+        ))
+    })
+    .await
+}
+
+/// Puts `text` on the clipboard, keeps the clipboard owner alive (needed on
+/// Linux) and clears it after `ttl` if it is unchanged.
+fn copy_with_expiry(text: String, ttl: Duration) -> Result<(), String> {
+    let mut clipboard = Clipboard::new().map_err(|e| format!("Clipboard unavailable ({e})."))?;
+    clipboard.set_text(text.clone()).map_err(|e| format!("Clipboard unavailable ({e})."))?;
+    std::thread::spawn(move || {
+        let mut text = text;
+        std::thread::sleep(ttl);
+        if let Ok(current) = clipboard.get_text() {
+            let mut current = current;
+            if current == text {
+                let _ = clipboard.set_text(String::new());
+            }
+            current.zeroize();
+        }
+        text.zeroize();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_add(state: State<'_, VaultState>, fields: CredentialFields) -> Result<ChangeOutcome, String> {
+    let state = state.inner().clone();
+    blocking(move || with_vault(&state, |v| Ok(v.add(&fields)))).await
+}
+
+#[tauri::command]
+async fn vault_update(state: State<'_, VaultState>, id: String, fields: CredentialFields) -> Result<ChangeOutcome, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let id = parse_id(&id)?;
+        with_vault(&state, |v| Ok(v.update(id, &fields)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_delete(state: State<'_, VaultState>, id: String) -> Result<ChangeOutcome, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let id = parse_id(&id)?;
+        with_vault(&state, |v| Ok(v.delete(id)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_retry_save(state: State<'_, VaultState>) -> Result<ChangeOutcome, String> {
+    let state = state.inner().clone();
+    blocking(move || with_vault(&state, |v| Ok(v.retry_save()))).await
+}
+
+#[tauri::command]
+async fn vault_discard_changes(state: State<'_, VaultState>) -> Result<VaultStatus, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        with_vault(&state, |v| {
+            v.discard_changes()?;
+            Ok(v.status())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_restore_backup(state: State<'_, VaultState>) -> Result<VaultStatus, String> {
+    let state = state.inner().clone();
+    blocking(move || {
+        with_vault(&state, |v| {
+            v.restore_backup()?;
+            Ok(v.status())
+        })
+    })
+    .await
+}
+
+/// Writes the saved encrypted vault PNG, byte-for-byte, to `dest_path`.
+#[tauri::command]
+async fn vault_export(state: State<'_, VaultState>, dest_path: String) -> Result<String, String> {
+    let state = state.inner().clone();
+    blocking(move || with_vault(&state, |v| v.export_to(&PathBuf::from(dest_path)))).await
+}
+
+#[tauri::command]
+fn pick_png(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = mpsc::channel();
+
+    app.dialog()
+        .file()
+        .add_filter("PNG Image", &["png"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+
+    let file = rx.recv().map_err(|e| e.to_string())?;
+    Ok(file.and_then(|f| f.as_path().map(|p| p.to_string_lossy().to_string())))
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppSecrets::default())
+        .manage(VaultState::default())
         .plugin(tauri_plugin_dialog::init())
 
         // 👇 PUT THE SETUP BLOCK RIGHT HERE
@@ -357,7 +600,24 @@ fn main() {
             copy_to_clipboard,
             copy_last_password,
             copy_last_revealed,
-            zeroize_secrets
+            zeroize_secrets,
+            pick_png,
+            vault_generate_passphrase,
+            vault_generate_password,
+            vault_create,
+            vault_open,
+            vault_lock,
+            vault_status,
+            vault_list,
+            vault_reveal,
+            vault_copy_password,
+            vault_add,
+            vault_update,
+            vault_delete,
+            vault_retry_save,
+            vault_discard_changes,
+            vault_restore_backup,
+            vault_export
 ])
 
 

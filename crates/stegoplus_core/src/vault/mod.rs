@@ -58,6 +58,7 @@ mod credential;
 mod errors;
 mod image;
 mod persist;
+mod session;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -70,13 +71,13 @@ pub use codec::{deserialize, serialize, VAULT_MAGIC, VAULT_VERSION};
 pub use credential::{Credential, CredentialSummary, CredentialUpdate};
 pub use errors::VaultError;
 pub use image::{embed_vault, open_vault, VaultImageError, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS};
-pub(crate) use persist::{load_with_fallback_with_image, read_saved_image};
 pub use persist::{
     backup_path_for, cleanup_stale_temp_files, create_vault_file, load_vault_file,
     load_vault_file_with_fallback, lock_path_for, restore_vault_from_backup, save_vault_file,
     Durability, LoadSource, LoadedVault, PersistError, RestoreReport, SaveReport, VaultFingerprint,
     MAX_VAULT_IMAGE_BYTES,
 };
+pub use session::{SessionError, VaultSession};
 pub use store::Vault;
 
 /// Maximum number of credentials a vault will hold, or accept while

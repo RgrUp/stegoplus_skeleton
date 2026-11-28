@@ -219,6 +219,21 @@ button:active{
   height: 38px;
 }
 
+
+/* Password vault (Phase 3F-2) */
+h3{ margin: 16px 0 6px; font-size:13px; }
+input[type="checkbox"]{ width:auto; height:auto; margin-right:6px; }
+.inline{ display:flex; align-items:center; font-weight:400; color: var(--text); }
+.vault-table{ width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
+.vault-table th, .vault-table td{ text-align:left; padding:6px 8px; border-bottom:1px solid var(--lo); overflow-wrap:anywhere; }
+.vault-table tbody tr{ cursor:pointer; }
+.vault-table tbody tr.selected{ background: rgba(124,58,237,0.22); }
+.badge{ color:#f59e0b; font-weight:700; margin-left:6px; }
+.warn{ border-color: rgba(245,158,11,0.6) !important; }
+.secret{ user-select:none; -webkit-user-select:none; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.no-select{ user-select:none; -webkit-user-select:none; }
+button:disabled{ opacity:0.45; cursor:not-allowed; }
+[hidden]{ display:none !important; }
   </style>
 </head>
 <body>
@@ -243,6 +258,119 @@ button:active{
   <!-- <div class="devbar">DEV BUILD MARKER: C:\dev ✅</div> -->
 
   <small>Encrypt + embed secrets into images. Reveal requires the same passphrase.</small>
+
+  <div class="card" id="vaultCard">
+    <h2>Password Vault</h2>
+    <small>Passwords encrypted inside an ordinary PNG photo. The same photo and master passphrase open in StegoPlus on iPhone and desktop. Nothing is decrypted to disk.</small>
+
+    <div id="v_locked">
+      <h3>Open a vault photo</h3>
+      <label>Vault photo (PNG)</label>
+      <div class="row file-row">
+        <input id="v_open_path" placeholder="Choose a vault photo..." />
+        <button type="button" id="v_open_browse">Browse…</button>
+      </div>
+      <label>Master passphrase</label>
+      <input id="v_open_pass" type="password" autocomplete="off" spellcheck="false" />
+      <button type="button" id="v_open_btn">Unlock</button>
+
+      <h3>Create a new vault photo</h3>
+      <label>Picture (PNG, at least about 512 × 512 pixels; your original is not changed)</label>
+      <div class="row file-row">
+        <input id="v_new_cover" placeholder="Choose a PNG picture..." />
+        <button type="button" id="v_new_cover_browse">Browse…</button>
+      </div>
+      <label>Save the new vault photo as</label>
+      <div class="row file-row">
+        <input id="v_new_path" placeholder="e.g. IMG_1234.png" />
+        <button type="button" id="v_new_path_browse">Browse…</button>
+      </div>
+      <label>Master passphrase</label>
+      <div id="v_own_phrase">
+        <input id="v_new_pass" type="password" autocomplete="off" spellcheck="false" placeholder="Master passphrase" />
+        <input id="v_new_pass2" type="password" autocomplete="off" spellcheck="false" placeholder="Confirm passphrase" style="margin-top:8px" />
+      </div>
+      <div id="v_gen_box" hidden>
+        <div id="v_phrase" class="out no-select"></div>
+        <label class="inline"><input type="checkbox" id="v_wrote" /> I have written this passphrase down</label>
+        <button type="button" id="v_own_instead">Type My Own Instead</button>
+      </div>
+      <button type="button" id="v_gen_phrase">Generate 6-Word Passphrase</button>
+      <div><small>There is no way to recover a forgotten master passphrase.</small></div>
+      <button type="button" id="v_create_btn">Create Vault Photo</button>
+    </div>
+
+    <div id="v_unlocked" hidden>
+      <div class="row" style="justify-content:space-between; align-items:center">
+        <div><strong id="v_file"></strong> <span id="v_count"></span> <span id="v_state"></span></div>
+        <button type="button" id="v_lock">Lock</button>
+      </div>
+      <div id="v_banner_backup" class="out warn" hidden>
+        The latest version of this vault photo could not be read. You are viewing the previous saved version, read-only.
+        <div><button type="button" id="v_restore">Restore This Version</button></div>
+      </div>
+      <div id="v_banner_unsaved" class="out warn" hidden>
+        Your last change is not saved. Its password cannot be copied until it is saved, and locking or closing StegoPlus discards it.
+        <div class="row">
+          <button type="button" id="v_retry">Try Saving Again</button>
+          <button type="button" id="v_discard">Discard Unsaved Changes</button>
+        </div>
+      </div>
+
+      <label>Search</label>
+      <input id="v_search" placeholder="Service, username or website" autocomplete="off" spellcheck="false" />
+      <button type="button" id="v_add">Add Item</button>
+      <table class="vault-table">
+        <thead><tr><th>Service</th><th>Username</th><th>Website</th></tr></thead>
+        <tbody id="v_rows"></tbody>
+      </table>
+      <div id="v_empty"><small></small></div>
+
+      <div id="v_detail" class="card" hidden>
+        <h3 id="d_service"></h3>
+        <div><small>Username:</small> <span id="d_username"></span></div>
+        <div><small>Website:</small> <span id="d_url"></span></div>
+        <div><small>Password:</small> <span id="d_password" class="secret">••••••••</span> <span id="d_unsaved" class="badge" hidden>Not saved yet</span></div>
+        <div class="row">
+          <button type="button" id="d_show">Show Password</button>
+          <button type="button" id="d_copy">Copy Password</button>
+          <button type="button" id="d_notes_btn">Show Notes</button>
+          <button type="button" id="d_edit">Edit</button>
+          <button type="button" id="d_delete">Delete</button>
+        </div>
+        <div id="d_notes" class="out secret" hidden></div>
+        <small id="d_copy_note">Copy is available once the password is saved. The clipboard is cleared after 30 seconds if it still holds the password; other apps and clipboard managers can read it before then.</small>
+      </div>
+
+      <div id="v_editor" class="card" hidden>
+        <h3 id="e_title"></h3>
+        <label>Service (required)</label>
+        <input id="e_service" autocomplete="off" spellcheck="false" />
+        <label>Username or email</label>
+        <input id="e_username" autocomplete="off" spellcheck="false" />
+        <label>Website</label>
+        <input id="e_url" autocomplete="off" spellcheck="false" />
+        <label>Password</label>
+        <input id="e_password" type="password" autocomplete="off" spellcheck="false" />
+        <label class="inline"><input type="checkbox" id="e_show" /> Show password</label>
+        <button type="button" id="e_generate">Generate 28-Character Password</button>
+        <label>Notes</label>
+        <textarea id="e_notes" spellcheck="false"></textarea>
+        <small id="e_help"></small>
+        <div class="row">
+          <button type="button" id="e_save">Save</button>
+          <button type="button" id="e_cancel">Cancel</button>
+        </div>
+      </div>
+
+      <h3>Export</h3>
+      <small>Saves an exact copy of the encrypted vault photo, as last saved, for a backup or another device. The copy is separate: changes made later to either copy are not added to the other. Move it as a file (USB drive, file sharing, file attachment); photo apps and messengers may convert or compress pictures, which destroys the vault. You need the master passphrase to open the copy.</small>
+      <div><small id="v_export_blocked"></small></div>
+      <button type="button" id="v_export">Export Vault PNG…</button>
+    </div>
+
+    <div id="v_msg" class="out"></div>
+  </div>
 
   <div class="card">
     <h2>Analyze</h2>
@@ -482,6 +610,365 @@ toggleBtn.addEventListener("click", () => {
 
   toggleBtn.textContent = next === "dark" ? "Dark Mode" : "Light Mode";
 });
+
+/* ---------------- Password vault (Phase 3F-2) ----------------
+ * All vault work happens in Rust. This page holds only what is on screen:
+ * summaries, and a password or notes only after Show/Edit. Values are put
+ * into the page with textContent (never innerHTML). Locking clears
+ * everything shown. */
+const vault = {
+  rows: [],
+  selectedId: null,
+  editingId: null,      // null = adding
+  generatedPhrase: "",
+  busy: false,
+  idleTimer: null,
+};
+const VAULT_IDLE_LOCK_MS = 10 * 60 * 1000;
+
+function vMsg(text, isError) {
+  const el = $("v_msg");
+  el.textContent = text || "";
+  el.classList.toggle("warn", !!isError);
+}
+
+function vErr(e) { return (e?.toString?.() ?? String(e)); }
+
+function vSetBusy(on) {
+  vault.busy = on;
+  document.querySelectorAll("#vaultCard button").forEach((b) => {
+    if (on) { b.dataset.wasDisabled = b.disabled ? "1" : ""; b.disabled = true; }
+    else { b.disabled = b.dataset.wasDisabled === "1"; }
+  });
+  if (on) vMsg("Working…");
+}
+
+async function vRun(fn) {
+  if (vault.busy) return;
+  vSetBusy(true);
+  try { await fn(); }
+  catch (e) { vMsg(vErr(e), true); }
+  finally { vSetBusy(false); vRefreshButtons(); }
+}
+
+function vClearSecretsOnScreen() {
+  $("d_password").textContent = "••••••••";
+  $("d_show").textContent = "Show Password";
+  $("d_notes").textContent = "";
+  $("d_notes").hidden = true;
+  $("d_notes_btn").textContent = "Show Notes";
+  ["e_service", "e_username", "e_url", "e_password", "e_notes"].forEach((id) => { $(id).value = ""; });
+  $("e_show").checked = false;
+  $("e_password").type = "password";
+}
+
+function vClearAll() {
+  vClearSecretsOnScreen();
+  vault.rows = [];
+  vault.selectedId = null;
+  vault.editingId = null;
+  $("v_rows").textContent = "";
+  $("v_search").value = "";
+  $("v_detail").hidden = true;
+  $("v_editor").hidden = true;
+  $("v_open_pass").value = "";
+  vClearNewPhrase();
+}
+
+function vClearNewPhrase() {
+  vault.generatedPhrase = "";
+  $("v_phrase").textContent = "";
+  $("v_wrote").checked = false;
+  $("v_gen_box").hidden = true;
+  $("v_own_phrase").hidden = false;
+  $("v_new_pass").value = "";
+  $("v_new_pass2").value = "";
+}
+
+function vShowStatus(st) {
+  const open = !!st;
+  $("v_locked").hidden = open;
+  $("v_unlocked").hidden = !open;
+  if (!open) return;
+  $("v_file").textContent = st.file_name;
+  $("v_file").title = st.path;
+  $("v_count").textContent = `· ${st.count} item${st.count === 1 ? "" : "s"}`;
+  $("v_state").textContent = st.from_backup ? "· read-only (backup)" : st.unsaved_changes ? "· NOT SAVED" : "· saved";
+  $("v_banner_backup").hidden = !st.from_backup;
+  $("v_banner_unsaved").hidden = !st.unsaved_changes;
+  $("v_export_blocked").textContent = st.export_blocked || "";
+  $("v_export").disabled = !!st.export_blocked;
+  $("v_add").disabled = st.from_backup;
+  vault.status = st;
+}
+
+function vSelectedRow() { return vault.rows.find((r) => r.id === vault.selectedId); }
+
+function vRefreshButtons() {
+  if (vault.busy) return;
+  const st = vault.status;
+  if (st) {
+    $("v_export").disabled = !!st.export_blocked;
+    $("v_add").disabled = st.from_backup;
+  }
+  const row = vSelectedRow();
+  if (row) {
+    $("d_copy").disabled = row.unsaved;
+    $("d_unsaved").hidden = !row.unsaved;
+    $("d_edit").disabled = !!st?.from_backup;
+    $("d_delete").disabled = !!st?.from_backup;
+  }
+}
+
+function vRenderRows() {
+  const body = $("v_rows");
+  body.textContent = "";
+  for (const r of vault.rows) {
+    const tr = document.createElement("tr");
+    if (r.id === vault.selectedId) tr.classList.add("selected");
+    const service = document.createElement("td");
+    service.textContent = r.service;
+    if (r.unsaved) {
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = "not saved";
+      service.appendChild(b);
+    }
+    const user = document.createElement("td");
+    user.textContent = r.username;
+    const url = document.createElement("td");
+    url.textContent = r.url;
+    tr.append(service, user, url);
+    tr.addEventListener("click", () => vSelect(r.id));
+    body.appendChild(tr);
+  }
+  const empty = $("v_empty").querySelector("small");
+  empty.textContent = vault.rows.length ? "" : ($("v_search").value.trim() ? "No matches." : "No items yet. Use Add Item to store one with a new generated password.");
+}
+
+async function vReload() {
+  const st = await invoke("vault_status");
+  vShowStatus(st);
+  if (!st) { vClearAll(); return; }
+  vault.rows = await invoke("vault_list", { query: $("v_search").value });
+  if (vault.selectedId && !vSelectedRow()) { vault.selectedId = null; $("v_detail").hidden = true; }
+  vRenderRows();
+  vRenderDetail();
+}
+
+function vRenderDetail() {
+  const row = vSelectedRow();
+  $("v_detail").hidden = !row || !$("v_editor").hidden;
+  if (!row) return;
+  $("d_service").textContent = row.service;
+  $("d_username").textContent = row.username || "—";
+  $("d_url").textContent = row.url || "—";
+  vRefreshButtons();
+}
+
+function vSelect(id) {
+  if (vault.selectedId !== id) vClearSecretsOnScreen();
+  vault.selectedId = id;
+  $("v_editor").hidden = true;
+  vRenderRows();
+  vRenderDetail();
+}
+
+async function vAfterChange(outcome) {
+  if (outcome.applied) {
+    $("v_editor").hidden = true;
+    vClearSecretsOnScreen();
+    if (outcome.id) vault.selectedId = outcome.id;
+  }
+  await vReload();
+  vMsg(outcome.message, !outcome.saved);
+}
+
+function vOpenEditor(adding) {
+  vClearSecretsOnScreen();
+  vault.editingId = adding ? null : vault.selectedId;
+  $("e_title").textContent = adding ? "New Item" : "Edit Item";
+  $("v_detail").hidden = true;
+  $("v_editor").hidden = false;
+  $("e_help").textContent = (adding
+      ? "A new 28-character password was generated for you. "
+      : "Leave the password empty to keep the current one. ")
+    + "Nothing is stored until you Save. Don't use a new password anywhere until it has been saved; you can copy it from the item afterwards.";
+}
+
+function vResetIdleTimer() {
+  if (vault.idleTimer) clearTimeout(vault.idleTimer);
+  if (!vault.status) return;
+  vault.idleTimer = setTimeout(() => vLock("Locked after 10 minutes without activity."), VAULT_IDLE_LOCK_MS);
+}
+
+async function vLock(message) {
+  vClearAll();
+  vault.status = null;
+  vShowStatus(null);
+  try { await invoke("vault_lock"); } catch (e) { /* the vault is dropped either way */ }
+  vMsg(message || "Locked.");
+}
+
+["mousemove", "keydown", "click"].forEach((ev) => document.addEventListener(ev, () => vResetIdleTimer(), { passive: true }));
+
+$("v_open_browse").addEventListener("click", async () => {
+  try { const p = await invoke("pick_png"); if (p) $("v_open_path").value = p; }
+  catch (e) { vMsg(vErr(e), true); }
+});
+$("v_new_cover_browse").addEventListener("click", async () => {
+  try { const p = await invoke("pick_png"); if (p) $("v_new_cover").value = p; }
+  catch (e) { vMsg(vErr(e), true); }
+});
+$("v_new_path_browse").addEventListener("click", async () => {
+  try { const p = await invoke("save_png"); if (p) $("v_new_path").value = p; }
+  catch (e) { vMsg(vErr(e), true); }
+});
+
+$("v_open_btn").addEventListener("click", () => vRun(async () => {
+  const pass = $("v_open_pass").value;
+  $("v_open_pass").value = "";
+  const st = await invoke("vault_open", { vaultPath: $("v_open_path").value, passphrase: pass });
+  vClearAll();
+  vShowStatus(st);
+  await vReload();
+  vResetIdleTimer();
+  vMsg(st.from_backup ? "Opened from the backup (read-only)." : "Unlocked.");
+}));
+$("v_open_pass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("v_open_btn").click(); });
+
+$("v_gen_phrase").addEventListener("click", async () => {
+  try {
+    vault.generatedPhrase = await invoke("vault_generate_passphrase");
+    $("v_phrase").textContent = vault.generatedPhrase;
+    $("v_wrote").checked = false;
+    $("v_gen_box").hidden = false;
+    $("v_own_phrase").hidden = true;
+    $("v_gen_phrase").textContent = "Generate Another";
+  } catch (e) { vMsg(vErr(e), true); }
+});
+$("v_own_instead").addEventListener("click", () => { vClearNewPhrase(); $("v_gen_phrase").textContent = "Generate 6-Word Passphrase"; });
+
+$("v_create_btn").addEventListener("click", () => vRun(async () => {
+  let pass;
+  if (vault.generatedPhrase) {
+    if (!$("v_wrote").checked) throw "Confirm that you have written the passphrase down.";
+    pass = vault.generatedPhrase;
+  } else {
+    pass = $("v_new_pass").value;
+    if (!pass) throw "Enter or generate a master passphrase.";
+    if (pass !== $("v_new_pass2").value) throw "The passphrases do not match.";
+  }
+  const st = await invoke("vault_create", {
+    coverPath: $("v_new_cover").value,
+    vaultPath: $("v_new_path").value,
+    passphrase: pass,
+  });
+  pass = "";
+  vClearAll();
+  $("v_gen_phrase").textContent = "Generate 6-Word Passphrase";
+  vShowStatus(st);
+  await vReload();
+  vResetIdleTimer();
+  vMsg("Vault photo created. Keep the master passphrase safe: it cannot be recovered.");
+}));
+
+$("v_lock").addEventListener("click", () => vLock());
+$("v_search").addEventListener("input", () => vRun(vReload));
+
+$("v_add").addEventListener("click", () => vRun(async () => {
+  vOpenEditor(true);
+  $("e_password").value = await invoke("vault_generate_password");
+  $("e_service").focus();
+  vMsg("");
+}));
+
+$("d_show").addEventListener("click", () => vRun(async () => {
+  if ($("d_show").textContent === "Hide Password") { vClearSecretsOnScreen(); vMsg(""); return; }
+  $("d_password").textContent = await invoke("vault_reveal", { id: vault.selectedId, field: "password" });
+  $("d_show").textContent = "Hide Password";
+  vMsg("");
+}));
+
+$("d_copy").addEventListener("click", () => vRun(async () => {
+  vMsg(await invoke("vault_copy_password", { id: vault.selectedId }));
+}));
+
+$("d_notes_btn").addEventListener("click", () => vRun(async () => {
+  if (!$("d_notes").hidden) { $("d_notes").textContent = ""; $("d_notes").hidden = true; $("d_notes_btn").textContent = "Show Notes"; vMsg(""); return; }
+  const notes = await invoke("vault_reveal", { id: vault.selectedId, field: "notes" });
+  $("d_notes").textContent = notes || "(no notes)";
+  $("d_notes").hidden = false;
+  $("d_notes_btn").textContent = "Hide Notes";
+  vMsg("");
+}));
+
+$("d_edit").addEventListener("click", () => vRun(async () => {
+  const row = vSelectedRow();
+  if (!row) return;
+  const notes = await invoke("vault_reveal", { id: row.id, field: "notes" });
+  vOpenEditor(false);
+  $("e_service").value = row.service;
+  $("e_username").value = row.username;
+  $("e_url").value = row.url;
+  $("e_notes").value = notes;
+  vMsg("");
+}));
+
+$("d_delete").addEventListener("click", () => {
+  const row = vSelectedRow();
+  if (!row) return;
+  if (!confirm(`Delete "${row.service}"? Its password is removed from the vault. The previous saved version keeps it until the next change.`)) return;
+  vRun(async () => {
+    const out = await invoke("vault_delete", { id: row.id });
+    if (out.applied) vault.selectedId = null;
+    await vAfterChange(out);
+  });
+});
+
+$("e_show").addEventListener("change", () => { $("e_password").type = $("e_show").checked ? "text" : "password"; });
+$("e_generate").addEventListener("click", () => vRun(async () => {
+  $("e_password").value = await invoke("vault_generate_password");
+  vMsg("New password generated. It is not stored until you Save.");
+}));
+$("e_cancel").addEventListener("click", () => { $("v_editor").hidden = true; vClearSecretsOnScreen(); vRenderDetail(); vMsg(""); });
+
+$("e_save").addEventListener("click", () => vRun(async () => {
+  const fields = {
+    service: $("e_service").value,
+    username: $("e_username").value,
+    password: $("e_password").value,
+    url: $("e_url").value,
+    notes: $("e_notes").value,
+  };
+  const out = vault.editingId === null
+    ? await invoke("vault_add", { fields })
+    : await invoke("vault_update", { id: vault.editingId, fields });
+  fields.password = ""; fields.notes = "";
+  await vAfterChange(out);
+}));
+
+$("v_retry").addEventListener("click", () => vRun(async () => vAfterChange(await invoke("vault_retry_save"))));
+$("v_discard").addEventListener("click", () => vRun(async () => {
+  await invoke("vault_discard_changes");
+  vClearSecretsOnScreen();
+  await vReload();
+  vMsg("Unsaved changes discarded; the saved version was loaded.");
+}));
+$("v_restore").addEventListener("click", () => vRun(async () => {
+  await invoke("vault_restore_backup");
+  await vReload();
+  vMsg("Restored. The unreadable file was kept next to the vault as a .unreadable copy.");
+}));
+
+$("v_export").addEventListener("click", () => vRun(async () => {
+  const dest = await invoke("save_png");
+  if (!dest) { vMsg("Export cancelled."); return; }
+  vMsg(await invoke("vault_export", { destPath: dest }));
+}));
+
+// Start locked.
+vShowStatus(null);
 </script>
   </div>
 </div>

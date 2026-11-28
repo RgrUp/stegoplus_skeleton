@@ -31,14 +31,15 @@
 //!   not wait for a call already in progress on another thread; that call
 //!   finishes on the detached session, which is then dropped (and wiped).
 //!
-//! A session holds:
+//! A session is a [`crate::vault::VaultSession`] (shared with the desktop
+//! app and the CLI). It holds:
 //! * the vault file path;
 //! * the master passphrase, in a zeroizing buffer. It is needed to save
 //!   (the format derives a fresh scrypt key per encryption, so no derived
 //!   key can be cached without changing the crypto), to reload, and to
 //!   restore. Keeping it here means the Swift side can discard its own copy
 //!   right after unlocking. It is wiped on close;
-//! * the decrypted [`Vault`];
+//! * the decrypted [`crate::vault::Vault`];
 //! * the [`VaultFingerprint`] of the image it was loaded from or last
 //!   saved as, passed to every save;
 //! * the cover PNG used for saves: for a vault created in this session, the
@@ -89,9 +90,8 @@ use crate::ffi::{
 };
 use crate::generators::{generate_passphrase_default, generate_password_default};
 use crate::vault::{
-    cleanup_stale_temp_files, create_vault_file, load_with_fallback_with_image, read_saved_image,
-    restore_vault_from_backup, save_vault_file, CredentialSummary, CredentialUpdate, Durability, LoadSource,
-    PersistError, Vault, VaultError, VaultFingerprint, VaultImageError, MAX_ENTRIES, MAX_FIELD_LEN,
+    CredentialSummary, CredentialUpdate, Durability, LoadSource, PersistError, SessionError, VaultError,
+    VaultImageError, VaultSession, MAX_ENTRIES, MAX_FIELD_LEN,
 };
 
 /* ---------------- return codes (in addition to crate::ffi's) ---------------- */
@@ -148,14 +148,10 @@ pub struct StgplusCredentialFields {
 
 /* ---------------- session registry ---------------- */
 
-struct Session {
-    path: PathBuf,
-    passphrase: Zeroizing<Vec<u8>>,
-    vault: Vault,
-    fingerprint: VaultFingerprint,
-    cover: Vec<u8>,
-    source: LoadSource,
-}
+/// The session behind a handle: the shared Rust session type, so iOS,
+/// desktop and CLI use one implementation of the save/reload/restore/export
+/// state handling.
+type Session = VaultSession;
 
 type Shared = Arc<Mutex<Session>>;
 
@@ -231,6 +227,15 @@ fn persist_code(e: &PersistError) -> i32 {
         // not distinguished.
         PersistError::Open(_) | PersistError::ExistingVaultUnreadable(_) => STGPLUS_ERR_OPERATION,
         PersistError::PrimaryIsReadable => STGPLUS_ERR_REFUSED,
+    }
+}
+
+fn session_code(e: &SessionError) -> i32 {
+    match e {
+        SessionError::ReadOnlyBackup | SessionError::ExportOntoVault => STGPLUS_ERR_REFUSED,
+        SessionError::ExportExists => STGPLUS_ERR_ALREADY_EXISTS,
+        SessionError::ExportIo(_) => STGPLUS_ERR_IO,
+        SessionError::Persist(p) => persist_code(p),
     }
 }
 
@@ -393,16 +398,7 @@ pub unsafe extern "C" fn stgplus_vault_create(
         || {
             open_session(path_ptr, path_len, pass_ptr, pass_len, out_handle, |path, passphrase| {
                 let cover = required(cover_ptr, cover_len)?;
-                let vault = Vault::new();
-                let report = create_vault_file(&path, cover, &vault, &passphrase).map_err(|e| persist_code(&e))?;
-                Ok(Session {
-                    path,
-                    passphrase,
-                    vault,
-                    fingerprint: report.fingerprint,
-                    cover: cover.to_vec(),
-                    source: LoadSource::Primary,
-                })
+                VaultSession::create(path, cover, &passphrase).map_err(|e| persist_code(&e))
             })
         },
     )
@@ -437,18 +433,9 @@ pub unsafe extern "C" fn stgplus_vault_open(
         || {
             let mut source = LoadSource::Primary;
             open_session(path_ptr, path_len, pass_ptr, pass_len, out_handle, |path, passphrase| {
-                let (loaded, image) =
-                    load_with_fallback_with_image(&path, &passphrase).map_err(|e| persist_code(&e))?;
-                let _ = cleanup_stale_temp_files(&path);
-                source = loaded.source;
-                Ok(Session {
-                    path,
-                    passphrase,
-                    vault: loaded.vault,
-                    fingerprint: loaded.fingerprint,
-                    cover: image,
-                    source: loaded.source,
-                })
+                let session = VaultSession::open(path, &passphrase).map_err(|e| persist_code(&e))?;
+                source = session.source();
+                Ok(session)
             })?;
             reset_slot(out_from_backup, (source == LoadSource::Backup) as i32);
             Ok(())
@@ -485,15 +472,7 @@ pub unsafe extern "C" fn stgplus_vault_save(handle: u64, out_synced: *mut i32) -
     contain(
         || reset_slot(out_synced, 0),
         || {
-            let durability = with_session(handle, |s| {
-                if s.source == LoadSource::Backup {
-                    return Err(STGPLUS_ERR_REFUSED);
-                }
-                let report = save_vault_file(&s.path, &s.cover, &s.vault, &s.passphrase, &s.fingerprint)
-                    .map_err(|e| persist_code(&e))?;
-                s.fingerprint = report.fingerprint;
-                Ok(report.durability)
-            })?;
+            let durability = with_session(handle, |s| s.save().map_err(|e| session_code(&e)))?;
             reset_slot(out_synced, (durability == Durability::Synced) as i32);
             Ok(())
         },
@@ -521,12 +500,7 @@ pub unsafe extern "C" fn stgplus_vault_reload(handle: u64, out_from_backup: *mut
 }
 
 fn reload(s: &mut Session) -> Result<LoadSource, i32> {
-    let (loaded, image) = load_with_fallback_with_image(&s.path, &s.passphrase).map_err(|e| persist_code(&e))?;
-    s.vault = loaded.vault;
-    s.fingerprint = loaded.fingerprint;
-    s.cover = image;
-    s.source = loaded.source;
-    Ok(loaded.source)
+    s.reload().map_err(|e| persist_code(&e))
 }
 
 /// Replaces an unreadable or missing primary image with the encrypted
@@ -539,18 +513,7 @@ pub extern "C" fn stgplus_vault_restore_backup(handle: u64) -> i32 {
     contain(
         || {},
         || {
-            with_session(handle, |s| {
-                let report = restore_vault_from_backup(&s.path, &s.passphrase).map_err(|e| persist_code(&e))?;
-                let _ = report.durability;
-                if report.fingerprint == s.fingerprint {
-                    // The session already holds exactly the restored image.
-                    s.source = LoadSource::Primary;
-                } else {
-                    // The backup is not what this session loaded: re-read it.
-                    reload(s)?;
-                }
-                Ok(())
-            })
+            with_session(handle, |s| s.restore_backup().map_err(|e| persist_code(&e)))
         },
     )
 }
@@ -576,12 +539,7 @@ pub unsafe extern "C" fn stgplus_vault_export_image(handle: u64, out_ptr: *mut *
             if !init_outputs(out_ptr, out_len) {
                 return Err(STGPLUS_ERR_NULL_ARG);
             }
-            let image = with_session(handle, |s| {
-                if s.source == LoadSource::Backup {
-                    return Err(STGPLUS_ERR_REFUSED);
-                }
-                read_saved_image(&s.path, &s.fingerprint).map_err(|e| persist_code(&e))
-            })?;
+            let image = with_session(handle, |s| s.export_image().map_err(|e| session_code(&e)))?;
             publish_output(image, out_ptr, out_len);
             Ok(())
         },
@@ -615,7 +573,7 @@ pub unsafe extern "C" fn stgplus_vault_list(
             }
             let query = borrow_text(StgplusBuf { ptr: query_ptr, len: query_len })?;
             let encoded = with_session(handle, |s| {
-                let list = if query.is_empty() { s.vault.list() } else { s.vault.search(query) };
+                let list = if query.is_empty() { s.vault().list() } else { s.vault().search(query) };
                 Ok(encode_summaries(&list))
             })?;
             publish_output(encoded, out_ptr, out_len);
@@ -650,7 +608,7 @@ pub unsafe extern "C" fn stgplus_vault_get_secret(
                 return Err(STGPLUS_ERR_INVALID_ARG);
             }
             let secret = with_session(handle, |s| {
-                let cred = s.vault.get(id).map_err(|e| vault_code(&e))?;
+                let cred = s.vault().get(id).map_err(|e| vault_code(&e))?;
                 let value = if field == STGPLUS_FIELD_PASSWORD { cred.password() } else { cred.notes().unwrap_or("") };
                 Ok(value.as_bytes().to_vec())
             })?;
@@ -691,12 +649,12 @@ pub unsafe extern "C" fn stgplus_vault_add(
                 return Err(STGPLUS_ERR_INVALID_ARG);
             }
             let id = with_session(handle, |s| {
-                if s.vault.len() >= MAX_ENTRIES as usize {
+                if s.vault().len() >= MAX_ENTRIES as usize {
                     return Err(STGPLUS_ERR_INVALID_ARG);
                 }
                 // Cannot fail after the checks above; ownership of the
                 // password/notes copies moves into zeroizing storage.
-                s.vault
+                s.vault_mut()
                     .add_credential(service, username, password, optional(url), optional(notes))
                     .map_err(|e| vault_code(&e))
             })?;
@@ -753,7 +711,7 @@ pub unsafe extern "C" fn stgplus_vault_update(
                 url: url.map(optional),
                 notes: notes.map(optional),
             };
-            with_session(handle, |s| s.vault.update_credential(id, update).map_err(|e| vault_code(&e)))
+            with_session(handle, |s| s.vault_mut().update_credential(id, update).map_err(|e| vault_code(&e)))
         },
     )
 }
@@ -765,7 +723,7 @@ pub unsafe extern "C" fn stgplus_vault_update(
 pub extern "C" fn stgplus_vault_delete(handle: u64, id: u64) -> i32 {
     contain(
         || {},
-        || with_session(handle, |s| s.vault.delete_credential(id).map_err(|e| vault_code(&e))),
+        || with_session(handle, |s| s.vault_mut().delete_credential(id).map_err(|e| vault_code(&e))),
     )
 }
 
