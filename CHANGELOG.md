@@ -7,6 +7,26 @@ follows Semantic Versioning.
 
 ------------------------------------------------------------------------
 
+## \[0.2.0-prototype\] - 2026-11-28
+
+**PARKED: functional prototype. Experimental; not approved for sensitive
+credentials.** See PROJECT_CLOSURE.md and STEGOPLUS_RELEASE_READINESS.md.
+
+### Added
+
+-   Password vault inside a PNG, shared by iOS, desktop and CLI (Phases 3C–3F)
+-   iOS app with lossless vault export and import
+-   Desktop Password Vault card; CLI `vault` commands
+-   Encrypted backup, restore, and stale-write conflict protection
+-   Windows protected clipboard, kept out of Win+V history (3G-WIN-001)
+
+### Security
+
+-   Reveal refuses to show a credential vault as a message (3F-1)
+-   Core debug output moved off stdout
+
+------------------------------------------------------------------------
+
 ## \[1.0.1\] - 2026-02-23
 
 ### Added

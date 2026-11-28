@@ -16,9 +16,11 @@ A minimal SwiftUI iPhone app on top of the Rust StegoPlus core.
 - **Reveal:** pick an encrypted PNG from Files → enter the passphrase → the
   hidden message is shown.
 
-> **Status:** source code, XcodeGen project spec and a Codemagic workflow.
-> Nothing has been compiled with Xcode or run on a device yet. See
-> [Unverified](#unverified).
+> **Status (v0.2.0-prototype):** built with Codemagic and run on an iPhone 13
+> (iOS 18.6.2). The vault round trip with Windows passed in Phase 3G; see
+> [STEGOPLUS_3G_HANDOFF.md](../../STEGOPLUS_3G_HANDOFF.md). The project is
+> **PARKED**; see [PROJECT_CLOSURE.md](../../PROJECT_CLOSURE.md). The notes
+> under [Unverified](#unverified) were written before device testing.
 
 ## Layout
 
