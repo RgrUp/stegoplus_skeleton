@@ -27,11 +27,18 @@
 
 ## Platforms tested
 
+**Test environment (owner-verified):**
+- **Mobile:** iPhone 13, iOS 18.6.2
+- **Desktop:** Windows 11 Home, version 26H2, OS build 26300.9974
+- **Windows toolchain:** `x86_64-pc-windows-msvc`, Rust/Cargo 1.93.1
+
+The automated tests below ran separately, with Rust 1.89.0 on Linux in Docker.
+
 | Platform | What was tested | Notes |
 |---|---|---|
-| **iPhone**, StegoPlus iOS app | create a vault, Export Vault PNG, import and unlock | Device model and iOS version not recorded |
-| **Windows**, StegoPlus Desktop (Tauri, WebView2) | open, edit, save, conflicts, backup restore, clipboard | Windows version not recorded. The clipboard checks were run on a build of `05c9ea8`. |
-| **Windows**, `stegoplus_cli` release build | full vault command workflow, backup restore, Reveal guard | Built and run on the owner's Windows machine |
+| **iPhone**, StegoPlus iOS app | create a vault, Export Vault PNG, import and unlock | iPhone 13, iOS 18.6.2 |
+| **Windows**, StegoPlus Desktop (Tauri, WebView2) | open, edit, save, conflicts, backup restore, clipboard | Windows 11 Home 26H2 (build 26300.9974). Built with `x86_64-pc-windows-msvc`, Rust/Cargo 1.93.1. The clipboard checks were run on a build of `05c9ea8`. |
+| **Windows**, `stegoplus_cli` release build | full vault command workflow, backup restore, Reveal guard | Windows 11 Home 26H2 (build 26300.9974); `x86_64-pc-windows-msvc`, Rust/Cargo 1.93.1 |
 | macOS desktop | **Not tested** | |
 | Linux desktop GUI | **Not tested** | Only compiled and unit-tested in Docker; never launched |
 
@@ -164,7 +171,7 @@ Run with Rust 1.89.0 in Docker, on Linux.
 | `stegoplus_cli` | 8 passed (2 Reveal-guard, 6 vault command tests) | 3F handoff |
 | Desktop `cargo test` at `05c9ea8` | 19 passed: 12 clipboard-protocol tests and 7 vault tests | [3G-WIN-001](STEGOPLUS_3G_WIN001.md#tests) |
 | Desktop clippy, Linux and Windows target | Only the existing diceware warning (`main.rs:153`) | 3G-WIN-001 |
-| Windows link (MinGW cross-build) | Not linked: a GNU-toolchain limit. The owner built on Windows instead. | 3G-WIN-001 |
+| Windows link (MinGW cross-build) | Not linked: a GNU-toolchain limit. The owner built natively on Windows with `x86_64-pc-windows-msvc`, Rust/Cargo 1.93.1. | 3G-WIN-001 |
 
 The two ignored real-clipboard tests (`cargo test secure_clipboard -- --ignored --test-threads=1`) have not been reported as run on Windows.
 
