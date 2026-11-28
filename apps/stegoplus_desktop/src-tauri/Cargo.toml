@@ -31,3 +31,8 @@ rand = "0.8"
 once_cell = "1.19"
 arboard = "3"
 zeroize = "1"
+
+# Protected clipboard copies on Windows (3G-WIN-001): the Win32 clipboard via
+# the same crate arboard already uses there (no new package).
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5.4", features = ["std"] }

@@ -8,13 +8,13 @@ use std::sync::mpsc;
 use once_cell::sync::Lazy;
 use rand::{ rngs::OsRng, Rng};
 use std::collections::HashMap;
-use arboard::Clipboard;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use zeroize::Zeroize;
 use std::sync::Arc;
 
 mod desktop_vault;
+mod secure_clipboard;
 use desktop_vault::{parse_id, ActiveVault, ChangeOutcome, CredentialFields, SecretField, SummaryRow, VaultStatus};
 
 #[derive(Default)]
@@ -229,61 +229,43 @@ fn generate_password(secrets: State<AppSecrets>) -> Result<String, String> {
     Ok(pw)
 }
 
+/// Default clear delay of the Hide/Reveal copy buttons (unchanged).
+const LEGACY_CLIPBOARD_MS: u64 = 15_000;
+
+/// Copies the last generated password (Hide card). Protected on Windows
+/// (see `secure_clipboard`); cleared after `ttl_ms` if still there.
 #[tauri::command]
 fn copy_last_password(secrets: State<AppSecrets>, ttl_ms: Option<u64>) -> Result<(), String> {
-    let pw = {
+    let mut pw = {
         let guard = secrets.last_password.lock().map_err(|_| "Mutex poisoned")?;
         guard.clone().ok_or("No password generated yet")?
     };
-
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(pw.clone()).map_err(|e| e.to_string())?;
-
-    let ttl = ttl_ms.unwrap_or(15_000);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(ttl));
-        if let Ok(mut cb) = Clipboard::new() {
-            if let Ok(current) = cb.get_text() {
-                if current == pw {
-                    let _ = cb.set_text(String::new());
-                }
-            }
-        }
-    });
-
-    Ok(())
+    let result = secure_clipboard::copy_secret(&pw, Duration::from_millis(ttl_ms.unwrap_or(LEGACY_CLIPBOARD_MS)));
+    pw.zeroize();
+    result
 }
 
+/// Copies the last revealed message (Reveal card). Protected on Windows;
+/// cleared after `ttl_ms` if still there.
 #[tauri::command]
 fn copy_last_revealed(secrets: State<AppSecrets>, ttl_ms: Option<u64>) -> Result<(), String> {
-    let text = {
+    let mut text = {
         let guard = secrets.last_revealed.lock().map_err(|_| "Mutex poisoned")?;
         guard.clone().ok_or("Nothing revealed yet")?
     };
-
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text.clone()).map_err(|e| e.to_string())?;
-
-    let ttl = ttl_ms.unwrap_or(15_000);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(ttl));
-        if let Ok(mut cb) = Clipboard::new() {
-            if let Ok(current) = cb.get_text() {
-                if current == text {
-                    let _ = cb.set_text(String::new());
-                }
-            }
-        }
-    });
-
-    Ok(())
+    let result = secure_clipboard::copy_secret(&text, Duration::from_millis(ttl_ms.unwrap_or(LEGACY_CLIPBOARD_MS)));
+    text.zeroize();
+    result
 }
 
+/// Generic copy (not used by the page). Treated as a secret: protected on
+/// Windows and cleared after `VAULT_CLIPBOARD_SECONDS` if still there.
 #[tauri::command]
 fn copy_to_clipboard(text: String) -> Result<(), String> {
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text).map_err(|e| e.to_string())?;
-    Ok(())
+    let mut text = text;
+    let result = secure_clipboard::copy_secret(&text, Duration::from_secs(VAULT_CLIPBOARD_SECONDS));
+    text.zeroize();
+    result
 }
 
 #[tauri::command]
@@ -441,34 +423,13 @@ async fn vault_copy_password(state: State<'_, VaultState>, id: String) -> Result
     let state = state.inner().clone();
     blocking(move || {
         let id = parse_id(&id)?;
-        let password = with_vault(&state, |v| v.password_for_copy(id))?;
-        copy_with_expiry(password, Duration::from_secs(VAULT_CLIPBOARD_SECONDS))?;
-        Ok(format!(
-            "Password copied. It is cleared from the clipboard after {VAULT_CLIPBOARD_SECONDS} seconds if still there. \
-             Other apps and clipboard managers can read it before then."
-        ))
+        let mut password = with_vault(&state, |v| v.password_for_copy(id))?;
+        let result = secure_clipboard::copy_secret(&password, Duration::from_secs(VAULT_CLIPBOARD_SECONDS));
+        password.zeroize();
+        result?;
+        Ok(secure_clipboard::copy_notice(VAULT_CLIPBOARD_SECONDS))
     })
     .await
-}
-
-/// Puts `text` on the clipboard, keeps the clipboard owner alive (needed on
-/// Linux) and clears it after `ttl` if it is unchanged.
-fn copy_with_expiry(text: String, ttl: Duration) -> Result<(), String> {
-    let mut clipboard = Clipboard::new().map_err(|e| format!("Clipboard unavailable ({e})."))?;
-    clipboard.set_text(text.clone()).map_err(|e| format!("Clipboard unavailable ({e})."))?;
-    std::thread::spawn(move || {
-        let mut text = text;
-        std::thread::sleep(ttl);
-        if let Ok(current) = clipboard.get_text() {
-            let mut current = current;
-            if current == text {
-                let _ = clipboard.set_text(String::new());
-            }
-            current.zeroize();
-        }
-        text.zeroize();
-    });
-    Ok(())
 }
 
 #[tauri::command]
@@ -622,7 +583,14 @@ fn main() {
 
 
         // 👇 THEN RUN
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Normal exit: a pending clipboard clear would die with the
+            // process, so clear the last protected copy now if still ours.
+            if let tauri::RunEvent::Exit = event {
+                secure_clipboard::clear_on_exit();
+            }
+        });
 }
 

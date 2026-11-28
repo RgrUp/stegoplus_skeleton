@@ -134,6 +134,7 @@ version = "1.0.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "clipboard-win",
  "log",
  "once_cell",
  "rand 0.8.5",
