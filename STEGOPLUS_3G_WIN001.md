@@ -135,4 +135,5 @@ Record steps 2, 3 and 8 explicitly. They are the device-only confirmation that W
 - **Date:** 2026-11-28. **Commit tested:** `05c9ea8`. **Device:** owner's Windows machine.
 - **Result:** 7 of 8 checks pass. The owner accepts the local Windows clipboard fix: the Win+V history exclusion, timed clearing, preserving other programs' content, and the exit clear.
 - **Unverified:** cloud clipboard sync (step 8), because no second signed-in device was tested. Until it is tested, treat the `CanUploadToCloudClipboard` marker as untested. Users who need that assurance should turn off "Sync across devices".
+- **Phase 3G summary:** see [STEGOPLUS_3G_HANDOFF.md](STEGOPLUS_3G_HANDOFF.md).
 - **Not covered by this protection:** third-party clipboard managers, and endpoint monitoring software or malware. These may ignore the markers or read the clipboard while the secret is on it. The limitations above still apply.
